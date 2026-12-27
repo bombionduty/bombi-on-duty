@@ -199,6 +199,31 @@ def cleaning_instance_for(event_id: str, role: str, week: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def backfill_cleaning_weeks() -> int:
+    """Stamp a stable Cleaning Week (Monday of the current date) on any cleaning
+    occurrence missing one — legacy rows created before the column existed. Without
+    this, moving such a row's date recomputes its week and the scheduler would
+    regenerate the original, looking like the edit reverted. Returns count fixed."""
+    from datetime import date as _date, timedelta as _td
+    changes: dict = {}
+    for r in all_instances():
+        if not str(r.get("Cleaning Event ID")) or str(r.get("Cleaning Week") or ""):
+            continue
+        try:
+            d = _date.fromisoformat(str(r.get("Date")))
+            wk = (d - _td(days=d.weekday())).isoformat()
+        except Exception:
+            continue
+        changes[str(r.get("Instance ID"))] = {"Cleaning Week": wk}
+    if changes:
+        try:
+            _inst().update_many("Instance ID", changes)
+        except Exception as e:
+            log.debug("cleaning-week backfill failed: %s", e)
+            return 0
+    return len(changes)
+
+
 def delete_instance(instance_id: str) -> bool:
     try:
         return _inst().delete("Instance ID", instance_id) > 0

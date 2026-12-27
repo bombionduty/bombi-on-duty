@@ -331,6 +331,14 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
     if not inst:
         return
     changes: dict = {}
+    # Pin the cleaning week (from the CURRENT date) before any move, so a legacy
+    # row without one doesn't drift to a new week and get regenerated.
+    if str(inst.get("Cleaning Event ID")) and not str(inst.get("Cleaning Week") or ""):
+        try:
+            d0 = clock.parse_date(str(inst.get("Date")))
+            changes["Cleaning Week"] = (d0 - timedelta(days=d0.weekday())).isoformat()
+        except Exception:
+            pass
     if staff_ids is not None:
         staffs = [staff_repo.get_by_staff_id(s) for s in staff_ids]
         staffs = [s for s in staffs if s]

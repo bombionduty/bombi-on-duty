@@ -141,6 +141,25 @@ async def test_verify_moves_independently(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_move_pins_cleaning_week_on_legacy_row(monkeypatch):
+    """A legacy occurrence (no Cleaning Week) gets its week pinned from the OLD date
+    when moved, so the scheduler won't regenerate the original."""
+    comp = {"Instance ID": "C1", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+            "Date": "2027-01-02", "Cleaning Week": "",  # legacy: blank
+            "Cutoff At": "2027-01-02T16:00:00+08:00",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    monkeypatch.setattr(ws.repo, "get_instance", lambda iid: comp)
+    monkeypatch.setattr(ws.repo, "all_instances", lambda: [comp])
+    updates = {}
+    monkeypatch.setattr(ws.repo, "update_instance",
+                        lambda iid, ch: updates.setdefault(iid, {}).update(ch))
+
+    await ws.set_cleaning_occurrence("C1", new_date=date(2027, 1, 7))  # move Jan2 -> Jan7
+    assert updates["C1"]["Date"] == "2027-01-07"
+    assert updates["C1"]["Cleaning Week"] == "2026-12-28"  # pinned from OLD date (Jan 2)
+
+
+@pytest.mark.asyncio
 async def test_occurrence_time_and_deadline(monkeypatch):
     """Per-week occurrence can set the post time and deadline; cutoff is recomputed
     on the occurrence's date."""

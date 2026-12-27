@@ -797,6 +797,12 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
     event_labels = {str(e["event_id"]): str(e.get("label") or "") for e in events}
 
     from app.services import weekly_service
+    # Pin a stable Cleaning Week on legacy rows so moving their date doesn't make
+    # the scheduler regenerate the original (which looked like the edit reverted).
+    try:
+        weekly_repo.backfill_cleaning_weeks()
+    except Exception:
+        pass
     today = clock.today()
     monday = today - timedelta(days=today.weekday())
 
