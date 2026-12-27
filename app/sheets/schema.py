@@ -89,7 +89,7 @@ HEADERS: dict[str, list[str]] = {
         "Review Required", "Recovered By Staff ID", "Recovered By Telegram User ID",
         "Recovered At",
         "OIC Verified By", "OIC Verified At", "Admin Verified By", "Admin Verified At",
-        "Admin Review Msg ID",
+        "Admin Review Msg ID", "Admin Evidence Msg ID",
         "Current Version", "Created At", "Updated At",
     ],
     TASK_ITEMS: [

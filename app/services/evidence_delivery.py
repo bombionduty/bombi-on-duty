@@ -50,11 +50,14 @@ def _caption(ev: dict) -> str:
     return f"{base} — {when}"
 
 
-async def send_evidence(date_iso: str, checklist_type=None, to_chat_id=None) -> int:
+async def send_evidence(date_iso: str, checklist_type=None, to_chat_id=None,
+                        collect_ids: list | None = None) -> int:
     """Send images for an operating date (optionally one checkpoint).
 
     Sends to `to_chat_id` if given (e.g. the OIC who tapped View Evidence),
-    otherwise to the admin. Returns the number of images sent.
+    otherwise to the admin. Returns the number of images sent. If `collect_ids`
+    is given, the FIRST sent media message's id is appended to it (so the caller
+    can later stamp that evidence album, e.g. as signed off).
     """
     d = clock.parse_date(date_iso)
     target = to_chat_id or get_settings().admin_telegram_user_id
@@ -91,10 +94,24 @@ async def send_evidence(date_iso: str, checklist_type=None, to_chat_id=None) -> 
             continue
         media.append(InputMediaPhoto(media=data, caption=_caption(ev)))
         if len(media) == _TG_MEDIA_GROUP_LIMIT:
-            await notify.send_media_group(target, media)
+            msgs = await notify.send_media_group(target, media)
+            _maybe_capture(collect_ids, msgs)
             sent += len(media)
             media = []
     if media:
-        await notify.send_media_group(target, media)
+        msgs = await notify.send_media_group(target, media)
+        _maybe_capture(collect_ids, msgs)
         sent += len(media)
     return sent
+
+
+def _maybe_capture(collect_ids: list | None, msgs) -> None:
+    """Record the first media message's id (once) so the caller can edit its
+    caption later — e.g. to stamp the evidence album as signed off."""
+    if collect_ids is None or collect_ids:  # None, or already captured
+        return
+    try:
+        if msgs:
+            collect_ids.append(msgs[0].message_id)
+    except Exception:
+        pass

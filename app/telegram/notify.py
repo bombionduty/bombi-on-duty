@@ -64,6 +64,15 @@ async def edit_message(chat_id: int | str, message_id: int, text: str,
     ))
 
 
+async def edit_caption(chat_id: int | str, message_id: int, caption: str):
+    """Edit a photo/media message's caption (e.g. stamp an evidence album as
+    signed off). Caller should wrap in try/except — the message may be too old."""
+    return await _retry(lambda: bot().edit_message_caption(
+        chat_id=chat_id, message_id=message_id, caption=caption,
+        parse_mode=ParseMode.HTML,
+    ))
+
+
 async def delete_message(chat_id: int | str, message_id: int) -> bool:
     """Best-effort delete; returns False instead of raising if it can't."""
     try:

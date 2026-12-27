@@ -286,15 +286,22 @@ async def notify_submission(task: dict, ev_status: str) -> None:
                     "final sign-off now, or wait for hers.\n\n") if oic_is_distinct
                    else "🧐 <b>Please review this submission</b>\n\n") + _review_brief(task) + flag
     await notify.send_message(admin_id, admin_intro)
-    await evidence_delivery.send_evidence(date_iso, ct, to_chat_id=admin_id)
+    ev_ids: list = []
+    await evidence_delivery.send_evidence(date_iso, ct, to_chat_id=admin_id, collect_ids=ev_ids)
     sent = await notify.send_message(
         admin_id, "👇 Tap after checking the photos above:",
         reply_markup=keyboards.admin_review_buttons(rid))
-    # Remember the admin's ONE review card so later steps (OIC verified, sign-off)
-    # edit it in place instead of posting duplicate button messages.
+    # Remember the admin's ONE review card (so later steps edit it in place, no
+    # duplicate buttons) and the evidence album (so sign-off can stamp ✅ on the
+    # photos themselves).
+    changes = {}
     if sent:
+        changes["Admin Review Msg ID"] = str(sent.message_id)
+    if ev_ids:
+        changes["Admin Evidence Msg ID"] = str(ev_ids[0])
+    if changes:
         try:
-            task_repo.update(str(task["Task ID"]), {"Admin Review Msg ID": str(sent.message_id)})
+            task_repo.update(str(task["Task ID"]), changes)
         except Exception:
             pass
 

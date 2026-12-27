@@ -17,7 +17,7 @@ async def test_submission_pushes_evidence_and_buttons_to_both(monkeypatch):
     async def fake_send(chat, text, reply_markup=None, **kw):
         sent.append((chat, reply_markup is not None))
 
-    async def fake_evidence(date_iso, ct=None, to_chat_id=None):
+    async def fake_evidence(date_iso, ct=None, to_chat_id=None, collect_ids=None):
         sent.append((("EVIDENCE", to_chat_id), False))
         return 1
 
@@ -53,7 +53,7 @@ async def test_admin_review_card_message_id_is_stored(monkeypatch):
     async def fake_send(chat, text, reply_markup=None, **kw):
         return _Msg() if reply_markup is not None else None
 
-    async def fake_evidence(date_iso, ct=None, to_chat_id=None):
+    async def fake_evidence(date_iso, ct=None, to_chat_id=None, collect_ids=None):
         return 1
 
     monkeypatch.setattr(ss.notify, "send_message", fake_send)
@@ -141,7 +141,7 @@ async def test_single_tier_when_oic_is_admin(monkeypatch):
     async def fake_send(chat, text, reply_markup=None, **kw):
         sent.append((chat, reply_markup is not None))
 
-    async def fake_evidence(date_iso, ct=None, to_chat_id=None):
+    async def fake_evidence(date_iso, ct=None, to_chat_id=None, collect_ids=None):
         sent.append((("EVIDENCE", to_chat_id), False))
         return 1
 

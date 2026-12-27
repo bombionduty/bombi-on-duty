@@ -451,6 +451,18 @@ async def _safe_edit(chat_id, message_id, text, reply_markup=None) -> bool:
         return False
 
 
+async def _stamp_evidence(task: dict, chat_id, caption: str) -> None:
+    """Best-effort: edit the admin's evidence ALBUM caption (e.g. to show the ✅
+    sign-off right on the photos). No-op if we never recorded the album id."""
+    mid = str(task.get("Admin Evidence Msg ID") or "")
+    if not mid:
+        return
+    try:
+        await notify.edit_caption(chat_id, int(mid), caption)
+    except Exception:
+        log.debug("evidence caption edit failed (old/transient); continuing")
+
+
 async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     data = q.data or ""
@@ -519,9 +531,10 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             if is_admin:
                 # Final sign-off (and the override path when the OIC hasn't acted).
                 if task.get("Admin Verified At"):
-                    # Already recorded — repair the card in case the first edit didn't
-                    # land, so the admin can see it IS signed off, then acknowledge.
+                    # Already recorded — repair the card AND stamp the album in case
+                    # the first edit didn't land, then acknowledge.
                     await _safe_edit(q.message.chat_id, q.message.message_id, signed_text)
+                    await _stamp_evidence(task, q.message.chat_id, signed_text)
                     return await q.answer("Already signed off ✅")
                 override = not task.get("OIC Verified At")
                 task_repo.update(str(rv["Task ID"]), {
@@ -529,6 +542,8 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     "Evidence Status": constants.EV_COMPLETE, "Review Required": False})
                 reviews.resolve(review_id, uid, "Admin Verified")
                 await _safe_edit(q.message.chat_id, q.message.message_id, signed_text)
+                # Stamp the ✅ right onto the evidence album (what the admin asked for).
+                await _stamp_evidence(task, q.message.chat_id, signed_text)
                 await notify.send_message(group_chat,
                     f"✅ {messages.esc(ct)} evidence — <b>final sign-off by Admin</b> "
                     f"({messages.esc(assignee)}).")
@@ -586,6 +601,9 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 f"📸 <b>Re-upload requested in the group</b> — {messages.esc(task.get('Checklist Type'))} "
                 f"({messages.esc(assignee)}). Once they post it, use <b>Complete as admin</b> on the "
                 f"Today tab to add it and verify.")
+            await _stamp_evidence(task, q.message.chat_id,
+                f"📸 <b>Re-upload requested</b> — {messages.esc(task.get('Checklist Type'))} "
+                f"({messages.esc(assignee)})")
             return await q.answer("Asked in the group 📸")
 
         if action == "notdone":
@@ -606,6 +624,9 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await _safe_edit(q.message.chat_id, q.message.message_id,
                 f"🔴 <b>Marked Not Done by Admin</b> — {messages.esc(task.get('Checklist Type'))} "
                 f"({messages.esc(assignee)}).")
+            await _stamp_evidence(task, q.message.chat_id,
+                f"🔴 <b>Marked Not Done by Admin</b> — {messages.esc(task.get('Checklist Type'))} "
+                f"({messages.esc(assignee)})")
             await notify.send_message(group_chat,
                 f"🔴 {messages.esc(task.get('Checklist Type'))} ({messages.esc(assignee)}) was "
                 f"marked <b>Not Done</b> by Admin — the evidence was invalid or missing.")
