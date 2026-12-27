@@ -793,13 +793,25 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
             "verify_cutoff": e.get("Verify Cutoff"),
             "verifier_staff_id": str(e.get("Verifier Staff ID") or ""),
         })
-    # This week's generated cleaning occurrences.
+    # Generate and show this week plus the next 2 weeks, so holiday dates (and the
+    # next cleaning) can be set ahead of time. Future occurrences don't post until
+    # their start time arrives (due_to_post is window-gated).
+    from app.services import weekly_service
     today = clock.today()
     monday = today - timedelta(days=today.weekday())
-    week_dates = {(monday + timedelta(days=i)).isoformat() for i in range(7)}
+    N_WEEKS = 3
+    for w in range(N_WEEKS):
+        try:
+            weekly_service.ensure_cleaning_instances(monday + timedelta(days=7 * w))
+        except Exception:
+            pass
+    window = {(monday + timedelta(days=i)).isoformat() for i in range(7 * N_WEEKS)}
+    this_monday_iso = monday.isoformat()
+    next_monday_iso = (monday + timedelta(days=7)).isoformat()
     occ = []
     for r in weekly_repo.all_instances():
-        if not str(r.get("Cleaning Event ID")) or str(r.get("Date")) not in week_dates:
+        d = str(r.get("Date"))
+        if not str(r.get("Cleaning Event ID")) or d not in window:
             continue
         tg_ids = [x.strip() for x in str(r.get("Assignee Telegram IDs") or "").split(",") if x.strip()]
         names = []
@@ -809,11 +821,13 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
             if s:
                 names.append(str(s.get("Staff Name") or ""))
                 sids.append(str(s.get("Staff ID") or ""))
+        week_bucket = "this" if d < next_monday_iso else "upcoming"
         occ.append({
             "instance_id": r.get("Instance ID"), "role": r.get("Cleaning Role"),
             "title": r.get("Title"), "date": r.get("Date"), "weekday": r.get("Weekday"),
             "status": _CLEAN_STATUS.get(str(r.get("Status")), str(r.get("Status"))),
             "assignee_names": names, "assignee_staff_ids": sids,
+            "week": week_bucket,
         })
     occ.sort(key=lambda x: (str(x["date"]), 0 if x["role"] == "completed" else 1))
     return {"events": events, "instances": occ,

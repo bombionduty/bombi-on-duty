@@ -75,3 +75,25 @@ async def test_override_moves_clean_and_verify(monkeypatch):
     await ws.set_cleaning_occurrence("C1", new_date=date(2026, 12, 23))  # Thu -> Wed
     assert updates["C1"]["Date"] == "2026-12-23"
     assert updates["V1"]["Date"] == "2026-12-24"   # verify follows the clean day +1
+
+
+@pytest.mark.asyncio
+async def test_verify_moves_independently(monkeypatch):
+    """Moving only the verify occurrence (e.g. shop closed on the next day, so it's
+    verified on the next open day) must NOT drag the clean day."""
+    comp = {"Instance ID": "C1", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+            "Date": "2026-12-31", "Cutoff At": "2026-12-31T16:00:00+08:00",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    ver = {"Instance ID": "V1", "Cleaning Event ID": "E1", "Cleaning Role": "verified",
+           "Date": "2027-01-01", "Cutoff At": "2027-01-01T16:00:00+08:00",
+           "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    insts = {"C1": comp, "V1": ver}
+    monkeypatch.setattr(ws.repo, "get_instance", lambda iid: insts.get(iid))
+    monkeypatch.setattr(ws.repo, "all_instances", lambda: [comp, ver])
+    updates = {}
+    monkeypatch.setattr(ws.repo, "update_instance",
+                        lambda iid, ch: updates.setdefault(iid, {}).update(ch))
+
+    await ws.set_cleaning_occurrence("V1", new_date=date(2027, 1, 2))  # closed -> Jan 2
+    assert updates["V1"]["Date"] == "2027-01-02"
+    assert "C1" not in updates   # clean day untouched

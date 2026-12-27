@@ -326,8 +326,6 @@ const PAGE_FN = {
                      FRI:"Friday", SAT:"Saturday", SUN:"Sunday" };
     const sopt1 = (sel) => `<option value="">— none —</option>` + staff.map(s =>
       `<option value="${esc(s["Staff ID"])}" ${sel===s["Staff ID"]?"selected":""}>${esc(s["Staff Name"])}</option>`).join("");
-    const soptMulti = (ids) => staff.map(s =>
-      `<option value="${esc(s["Staff ID"])}" ${(ids||[]).includes(s["Staff ID"])?"selected":""}>${esc(s["Staff Name"])}</option>`).join("");
     const wopt = (sel) => WD.map(w => `<option value="${w}" ${sel===w?"selected":""}>${WDFULL[w]}</option>`).join("");
 
     let h = `<h1>🧹 Cleaning</h1>
@@ -337,24 +335,47 @@ const PAGE_FN = {
         sends the verified sheet). Reminders + photo verification follow whoever's assigned,
         automatically every week.</p></div>`;
 
-    // ---- This week ----
-    h += `<div class="card" style="background:#fff7f0"><h2>📅 This week</h2>
-      <p class="sub">Change a date or the staff for this week only (e.g. a holiday).
-        Moving a clean day moves its verify day too.</p></div>`;
-    if (!data.instances.length) {
-      h += `<div class="card"><p class="sub">Nothing generated yet. Assign cleaners/verifier
-        in the schedule below and this week's cleanings will appear here.</p></div>`;
-    }
-    data.instances.forEach((o, i) => {
+    // ---- Scheduled occurrences (this week + upcoming) ----
+    const occCard = (o, i) => {
       const multi = o.role === "completed";
       const roleLabel = multi ? "🧹 Completed sheet" : "🔎 Verify sheet";
-      h += `<div class="card"><strong>${roleLabel}</strong>
+      const aids = o.assignee_staff_ids || [];
+      let staffControls, saveArgs;
+      if (multi) {
+        staffControls = `<label>Cleaner 1</label><select id="co_c1_${i}">${sopt1(aids[0]||"")}</select>
+        <label>Cleaner 2</label><select id="co_c2_${i}">${sopt1(aids[1]||"")}</select>`;
+        saveArgs = `'co_c1_${i}','co_c2_${i}',true`;
+      } else {
+        staffControls = `<label>Verifier</label><select id="co_c1_${i}">${sopt1(aids[0]||"")}</select>`;
+        saveArgs = `'co_c1_${i}',null,false`;
+      }
+      return `<div class="card"><strong>${roleLabel}</strong>
         <div class="muted">${esc(WDFULL[o.weekday]||o.weekday)} ${esc(o.date)} • ${esc(o.status)} • ${esc((o.assignee_names||[]).join(", ")||"—")}</div>
-        <label>Date (this week)</label><input type="date" id="co_date_${i}" value="${esc(o.date)}"/>
-        <label>${multi ? "Cleaners (pick one or more)" : "Verifier"}</label>
-        <select id="co_staff_${i}" ${multi ? 'multiple size="3"' : ""}>${multi ? soptMulti(o.assignee_staff_ids) : sopt1((o.assignee_staff_ids||[])[0]||"")}</select>
-        <button class="ghost" onclick="saveCleanOccurrence('${esc(o.instance_id)}','co_date_${i}','co_staff_${i}',${multi})">💾 Save this week</button></div>`;
-    });
+        <label>Date</label><input type="date" id="co_date_${i}" value="${esc(o.date)}"/>
+        ${staffControls}
+        <button class="ghost" onclick="saveCleanOccurrence('${esc(o.instance_id)}','co_date_${i}',${saveArgs})">💾 Save</button></div>`;
+    };
+    const insts = data.instances || [];
+    const thisWeek = insts.filter(o => (o.week || "this") === "this");
+    const upcoming = insts.filter(o => o.week === "upcoming");
+
+    h += `<div class="card" style="background:#fff7f0"><h2>📅 This week</h2>
+      <p class="sub">Change a date or the staff for a single occurrence (e.g. a holiday).
+        Moving a clean day moves its verify day too — or change just the verify date on its
+        own (e.g. the shop is closed, so someone verifies on the next open day).</p></div>`;
+    if (!thisWeek.length) {
+      h += `<div class="card"><p class="sub">Nothing generated for this week. Assign
+        cleaners/verifier in the schedule below and occurrences will appear here.</p></div>`;
+    }
+    thisWeek.forEach((o, i) => { h += occCard(o, `tw${i}`); });
+
+    h += `<div class="card" style="background:#f4f8ff"><h2>🗓️ Upcoming</h2>
+      <p class="sub">The next cleanings. Set their date and staff ahead of time — handy for
+        holiday weeks.</p></div>`;
+    if (!upcoming.length) {
+      h += `<div class="card"><p class="sub">No upcoming cleanings generated yet.</p></div>`;
+    }
+    upcoming.forEach((o, i) => { h += occCard(o, `up${i}`); });
 
     // ---- Official schedule ----
     h += `<div class="card" style="background:#eafaf0"><h2>⭐ Official cleaning schedule</h2></div>`;
@@ -367,7 +388,8 @@ const PAGE_FN = {
         <label>Time (24h)</label><input id="ce_ct_${id}" value="${esc(e.clean_time||"")}"/>
         <label>Reminder times (comma)</label><input id="ce_crem_${id}" value="${esc(e.clean_reminder_times||"")}"/>
         <label>Cutoff</label><input id="ce_ccut_${id}" value="${esc(e.clean_cutoff||"")}"/>
-        <label>Cleaners (pick one or more)</label><select id="ce_cst_${id}" multiple size="3">${soptMulti(e.cleaner_staff_ids)}</select>
+        <label>Cleaner 1</label><select id="ce_c1_${id}">${sopt1((e.cleaner_staff_ids||[])[0]||"")}</select>
+        <label>Cleaner 2</label><select id="ce_c2_${id}">${sopt1((e.cleaner_staff_ids||[])[1]||"")}</select>
         <p class="sub" style="margin-top:8px;font-weight:700">🔎 Verify step — next day</p>
         <label>Day</label><select id="ce_vwd_${id}">${wopt(e.verify_weekday)}</select>
         <label>Time (24h)</label><input id="ce_vt_${id}" value="${esc(e.verify_time||"")}"/>
@@ -386,7 +408,8 @@ const PAGE_FN = {
       <label>Time</label><input id="nce_ct" placeholder="14:00"/>
       <label>Reminder times</label><input id="nce_crem" placeholder="14:30"/>
       <label>Cutoff</label><input id="nce_ccut" placeholder="16:00"/>
-      <label>Cleaners</label><select id="nce_cst" multiple size="3">${soptMulti([])}</select>
+      <label>Cleaner 1</label><select id="nce_c1">${sopt1("")}</select>
+      <label>Cleaner 2</label><select id="nce_c2">${sopt1("")}</select>
       <p class="sub" style="margin-top:8px;font-weight:700">🔎 Verify step (next day)</p>
       <label>Day</label><select id="nce_vwd">${wopt("FRI")}</select>
       <label>Time</label><input id="nce_vt" placeholder="14:00"/>
@@ -705,9 +728,14 @@ async function saveWeeklyOverride(iid) {
 }
 
 /* -------------------------------------------------------- CLEANING UI */
-function _multiVals(id) {
-  const e = document.getElementById(id);
-  return e ? Array.from(e.selectedOptions).map(o => o.value).filter(Boolean) : [];
+function _twoVals(id1, id2) {
+  // Read two single-select dropdowns, drop blanks, drop duplicates.
+  const out = [];
+  [id1, id2].forEach(id => {
+    const v = id ? val(id) : "";
+    if (v && !out.includes(v)) out.push(v);
+  });
+  return out;
 }
 function _cleanEventBody(suffix) {
   // suffix "" for add-form ids (nce_*), or the event id for edit ids (ce_*_<id>).
@@ -716,7 +744,7 @@ function _cleanEventBody(suffix) {
     label: val(g("label")),
     clean_weekday: val(g("cwd")), clean_time: val(g("ct")),
     clean_reminder_times: val(g("crem")), clean_cutoff: val(g("ccut")),
-    cleaner_staff_ids: _multiVals(g("cst")),
+    cleaner_staff_ids: _twoVals(g("c1"), g("c2")),
     verify_weekday: val(g("vwd")), verify_time: val(g("vt")),
     verify_reminder_times: val(g("vrem")), verify_cutoff: val(g("vcut")),
     verifier_staff_id: val(g("vst")),
@@ -738,8 +766,8 @@ async function deleteCleanEvent(id) {
   await api(`/api/admin/cleaning`, { method: "POST", body: { action: "delete", event_id: id } });
   toast("Removed"); go("cleaning");
 }
-async function saveCleanOccurrence(iid, dateId, staffId, multi) {
-  const staff_ids = multi ? _multiVals(staffId) : (val(staffId) ? [val(staffId)] : []);
+async function saveCleanOccurrence(iid, dateId, c1Id, c2Id, multi) {
+  const staff_ids = multi ? _twoVals(c1Id, c2Id) : (val(c1Id) ? [val(c1Id)] : []);
   await api(`/api/admin/cleaning/occurrence`, { method: "POST",
     body: { instance_id: iid, date: val(dateId), staff_ids } });
   toast("Updated for this week ✅"); go("cleaning");
