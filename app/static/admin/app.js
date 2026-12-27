@@ -350,10 +350,12 @@ const PAGE_FN = {
         saveArgs = `'co_c1_${i}',null,false`;
       }
       return `<div class="card"><strong>${roleLabel}</strong>
-        <div class="muted">${esc(WDFULL[o.weekday]||o.weekday)} ${esc(o.date)} • ${esc(o.status)} • ${esc((o.assignee_names||[]).join(", ")||"—")}</div>
+        <div class="muted">${esc(WDFULL[o.weekday]||o.weekday)} ${esc(o.date)} ${esc(o.time||"")} • ${esc(o.status)} • ${esc((o.assignee_names||[]).join(", ")||"—")}</div>
         <label>Date</label><input type="date" id="co_date_${i}" value="${esc(o.date)}"/>
+        <label>Post time (24h)</label><input type="time" id="co_time_${i}" value="${esc(o.time||"")}"/>
+        <label>Deadline (24h)</label><input type="time" id="co_cut_${i}" value="${esc(o.cutoff_time||"")}"/>
         ${staffControls}
-        <button class="ghost" onclick="saveCleanOccurrence('${esc(o.instance_id)}','co_date_${i}',${saveArgs})">💾 Save</button></div>`;
+        <button class="ghost" onclick="saveCleanOccurrence('${esc(o.instance_id)}','co_date_${i}','co_time_${i}','co_cut_${i}',${saveArgs})">💾 Save</button></div>`;
     };
     const insts = data.instances || [];
     const thisWeek = insts.filter(o => (o.week || "this") === "this");
@@ -766,10 +768,11 @@ async function deleteCleanEvent(id) {
   await api(`/api/admin/cleaning`, { method: "POST", body: { action: "delete", event_id: id } });
   toast("Removed"); go("cleaning");
 }
-async function saveCleanOccurrence(iid, dateId, c1Id, c2Id, multi) {
+async function saveCleanOccurrence(iid, dateId, timeId, cutId, c1Id, c2Id, multi) {
   const staff_ids = multi ? _twoVals(c1Id, c2Id) : (val(c1Id) ? [val(c1Id)] : []);
   await api(`/api/admin/cleaning/occurrence`, { method: "POST",
-    body: { instance_id: iid, date: val(dateId), staff_ids } });
+    body: { instance_id: iid, date: val(dateId), time: val(timeId),
+            cutoff: val(cutId), staff_ids } });
   toast("Updated for this week ✅"); go("cleaning");
 }
 

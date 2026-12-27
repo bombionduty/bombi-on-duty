@@ -97,3 +97,27 @@ async def test_verify_moves_independently(monkeypatch):
     await ws.set_cleaning_occurrence("V1", new_date=date(2027, 1, 2))  # closed -> Jan 2
     assert updates["V1"]["Date"] == "2027-01-02"
     assert "C1" not in updates   # clean day untouched
+
+
+@pytest.mark.asyncio
+async def test_occurrence_time_and_deadline(monkeypatch):
+    """Per-week occurrence can set the post time and deadline; cutoff is recomputed
+    on the occurrence's date."""
+    comp = {"Instance ID": "C1", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+            "Date": "2026-12-31", "Time": "11:00",
+            "Cutoff At": "2026-12-31T13:00:00+08:00",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    monkeypatch.setattr(ws.repo, "get_instance", lambda iid: comp)
+    monkeypatch.setattr(ws.repo, "all_instances", lambda: [comp])
+    updates = {}
+    monkeypatch.setattr(ws.repo, "update_instance",
+                        lambda iid, ch: updates.setdefault(iid, {}).update(ch))
+
+    await ws.set_cleaning_occurrence("C1", time="14:00", cutoff="16:00")
+    assert updates["C1"]["Time"] == "14:00"
+    assert updates["C1"]["Cutoff At"].startswith("2026-12-31T16:00")
+
+    # A deadline earlier than the post time means after midnight (closing cleaning).
+    updates.clear()
+    await ws.set_cleaning_occurrence("C1", time="23:00", cutoff="01:30")
+    assert updates["C1"]["Cutoff At"].startswith("2027-01-01T01:30")

@@ -259,11 +259,14 @@ def ensure_cleaning_instances(ref: date) -> None:
 
 
 async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None,
-                                  staff_ids: list | None = None) -> None:
-    """Per-week override for a cleaning occurrence: change its date and/or the
-    assigned staff. Moving the COMPLETED occurrence also moves its linked VERIFIED
-    occurrence to the next day. Cutoffs shift with the date; a posted-but-pending
-    card is refreshed."""
+                                  staff_ids: list | None = None,
+                                  time: str | None = None,
+                                  cutoff: str | None = None) -> None:
+    """Per-week override for a cleaning occurrence: change its date, the assigned
+    staff, the post time and/or the deadline (cutoff). Moving the COMPLETED
+    occurrence also moves its linked VERIFIED occurrence to the next day. The
+    cutoff follows a date move, or is recomputed when time/cutoff is set; a
+    posted-but-pending card is refreshed."""
     inst = repo.get_instance(instance_id)
     if not inst:
         return
@@ -279,6 +282,8 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
             "Doer Name": str((primary or {}).get("Staff Name", "")),
             "Doer Telegram User ID": str((primary or {}).get("Telegram User ID", "")),
         })
+    if time is not None:
+        changes["Time"] = time
     if new_date is not None:
         try:
             old_date = clock.parse_date(str(inst.get("Date")))
@@ -290,6 +295,22 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
         old_cut = clock.from_iso(str(inst.get("Cutoff At") or ""))
         if old_cut and delta:
             changes["Cutoff At"] = clock.iso(old_cut + timedelta(days=delta))
+    # Recompute the cutoff from the effective date/time whenever time or deadline
+    # is set (overrides the date-shift above).
+    if time is not None or cutoff is not None:
+        try:
+            eff_date = new_date or clock.parse_date(str(inst.get("Date")))
+            eff_time = time if time is not None else str(inst.get("Time") or "")
+            if cutoff is not None:
+                cut_tod = cutoff
+            else:
+                old_cut = clock.from_iso(str(inst.get("Cutoff At") or ""))
+                cut_tod = old_cut.strftime("%H:%M") if old_cut else ""
+            if cut_tod:
+                changes["Cutoff At"] = _cutoff_at(eff_date, eff_time, cut_tod)
+        except Exception:
+            pass
+    if new_date is not None:
         # Moving the completed step drags the verified step to the next day.
         if str(inst.get("Cleaning Role")) == "completed":
             eid = str(inst.get("Cleaning Event ID"))

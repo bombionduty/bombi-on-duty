@@ -822,11 +822,14 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
                 names.append(str(s.get("Staff Name") or ""))
                 sids.append(str(s.get("Staff ID") or ""))
         week_bucket = "this" if d < next_monday_iso else "upcoming"
+        cut_dt = clock.from_iso(str(r.get("Cutoff At") or ""))
         occ.append({
             "instance_id": r.get("Instance ID"), "role": r.get("Cleaning Role"),
             "title": r.get("Title"), "date": r.get("Date"), "weekday": r.get("Weekday"),
             "status": _CLEAN_STATUS.get(str(r.get("Status")), str(r.get("Status"))),
             "assignee_names": names, "assignee_staff_ids": sids,
+            "time": str(r.get("Time") or ""),
+            "cutoff_time": cut_dt.strftime("%H:%M") if cut_dt else "",
             "week": week_bucket,
         })
     occ.sort(key=lambda x: (str(x["date"]), 0 if x["role"] == "completed" else 1))
@@ -871,8 +874,13 @@ async def admin_cleaning_occurrence(payload: dict, caller: Caller = Depends(curr
     staff_ids = payload.get("staff_ids")
     if staff_ids is not None:
         staff_ids = [str(s) for s in staff_ids if str(s)]
+    time = payload.get("time")
+    time = str(time).strip() if time is not None else None
+    cutoff = payload.get("cutoff")
+    cutoff = str(cutoff).strip() if cutoff is not None else None
     await weekly_service.set_cleaning_occurrence(
-        str(payload["instance_id"]), new_date=new_date, staff_ids=staff_ids)
+        str(payload["instance_id"]), new_date=new_date, staff_ids=staff_ids,
+        time=time or None, cutoff=cutoff or None)
     return {"ok": True}
 
 
