@@ -777,7 +777,7 @@ _CLEAN_STATUS = {"Verified": "✅ Done", "Pending": "🟡 Pending", "Missing": "
 async def admin_cleaning(caller: Caller = Depends(current_caller)):
     """Official recurring cleaning schedule + this week's occurrences."""
     _admin(caller)
-    from datetime import timedelta
+    from datetime import date, timedelta
     from app.repositories import cleaning_schedule_repo as cs
     cs.seed_defaults()  # one-time: create the two standard events if none exist
     events = []
@@ -805,34 +805,56 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
             weekly_service.ensure_cleaning_instances(monday + timedelta(days=7 * w))
         except Exception:
             pass
-    window = {(monday + timedelta(days=i)).isoformat() for i in range(7 * N_WEEKS)}
     this_monday_iso = monday.isoformat()
     next_monday_iso = (monday + timedelta(days=7)).isoformat()
+    week_window = {(monday + timedelta(days=7 * w)).isoformat() for w in range(N_WEEKS)}
+
+    def _week_of(r):
+        wk = str(r.get("Cleaning Week") or "")
+        if wk:
+            return wk
+        try:
+            d = date.fromisoformat(str(r.get("Date")))
+            return (d - timedelta(days=d.weekday())).isoformat()
+        except Exception:
+            return ""
+
+    event_labels = {str(e["event_id"]): str(e.get("label") or "") for e in events}
     occ = []
     for r in weekly_repo.all_instances():
-        d = str(r.get("Date"))
-        if not str(r.get("Cleaning Event ID")) or d not in window:
+        if not str(r.get("Cleaning Event ID")):
             continue
-        tg_ids = [x.strip() for x in str(r.get("Assignee Telegram IDs") or "").split(",") if x.strip()]
+        wk = _week_of(r)
+        if wk not in week_window:
+            continue
+        sids = [x.strip() for x in str(r.get("Assignee Staff IDs") or "").split(",") if x.strip()]
+        if not sids:  # legacy rows stored only Telegram ids
+            for tg in [x.strip() for x in str(r.get("Assignee Telegram IDs") or "").split(",") if x.strip()]:
+                s = staff_repo.get_by_telegram_id(tg)
+                if s:
+                    sids.append(str(s.get("Staff ID") or ""))
         names = []
-        sids = []
-        for tg in tg_ids:
-            s = staff_repo.get_by_telegram_id(tg)
+        for sid in sids:
+            s = staff_repo.get_by_staff_id(sid)
             if s:
                 names.append(str(s.get("Staff Name") or ""))
-                sids.append(str(s.get("Staff ID") or ""))
-        week_bucket = "this" if d < next_monday_iso else "upcoming"
         cut_dt = clock.from_iso(str(r.get("Cutoff At") or ""))
         occ.append({
             "instance_id": r.get("Instance ID"), "role": r.get("Cleaning Role"),
+            "event_id": str(r.get("Cleaning Event ID") or ""),
+            "event_label": event_labels.get(str(r.get("Cleaning Event ID") or ""), ""),
             "title": r.get("Title"), "date": r.get("Date"), "weekday": r.get("Weekday"),
             "status": _CLEAN_STATUS.get(str(r.get("Status")), str(r.get("Status"))),
             "assignee_names": names, "assignee_staff_ids": sids,
             "time": str(r.get("Time") or ""),
             "cutoff_time": cut_dt.strftime("%H:%M") if cut_dt else "",
-            "week": week_bucket,
+            "cleaning_week": wk,
+            "week": "this" if wk == this_monday_iso else "upcoming",
         })
-    occ.sort(key=lambda x: (str(x["date"]), 0 if x["role"] == "completed" else 1))
+    # Order by week, then event, then completed-before-verified so each set shows
+    # the completed sheet with its verified sheet right below it.
+    occ.sort(key=lambda x: (str(x["cleaning_week"]), str(x["event_id"]),
+                            0 if x["role"] == "completed" else 1))
     return {"events": events, "instances": occ,
             "staff": staff_repo.active_staff(), "weekdays": list(constants.WEEKDAYS)}
 

@@ -220,6 +220,20 @@ class SheetTable:
                 self._invalidate()
             return len(cells)
 
+    def delete(self, col: str, value: Any) -> int:
+        """Delete EVERY row where row[col] == value. Returns the number removed.
+        Rows are removed bottom-up so earlier row indices stay valid."""
+        with self._lock:
+            sval = str(value)
+            records = self._read_records()
+            sheet_rows = [idx + 2 for idx, row in enumerate(records)
+                          if str(row.get(col, "")) == sval]
+            for sheet_row in sorted(sheet_rows, reverse=True):
+                self.ws.delete_rows(sheet_row)
+            if sheet_rows:
+                self._invalidate()
+            return len(sheet_rows)
+
     def update(self, col: str, value: Any, changes: dict) -> bool:
         """Update the FIRST row where row[col] == value. Returns True if found."""
         with self._lock:

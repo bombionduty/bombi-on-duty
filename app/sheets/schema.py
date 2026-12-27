@@ -172,8 +172,8 @@ HEADERS: dict[str, list[str]] = {
         # General-cleaning support: several assignees may be tagged and ANY of
         # them can submit the photo; reminder times live on the occurrence; the
         # cleaning linkage marks completed- vs verified-sheet steps.
-        "Assignee Telegram IDs", "Reminder Times",
-        "Cleaning Event ID", "Cleaning Role",
+        "Assignee Telegram IDs", "Assignee Staff IDs", "Reminder Times",
+        "Cleaning Event ID", "Cleaning Role", "Cleaning Week",
         "Created At", "Updated At",
     ],
     # Slots encodes "HH:MM=role;HH:MM=role" (role ∈ opener/closer/both/peak/group).

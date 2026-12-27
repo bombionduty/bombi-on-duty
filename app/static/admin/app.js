@@ -339,6 +339,7 @@ const PAGE_FN = {
     const occCard = (o, i) => {
       const multi = o.role === "completed";
       const roleLabel = multi ? "🧹 Completed sheet" : "🔎 Verify sheet";
+      const evName = o.event_label ? esc(o.event_label) + " — " : "";
       const aids = o.assignee_staff_ids || [];
       let staffControls, saveArgs;
       if (multi) {
@@ -349,7 +350,10 @@ const PAGE_FN = {
         staffControls = `<label>Verifier</label><select id="co_c1_${i}">${sopt1(aids[0]||"")}</select>`;
         saveArgs = `'co_c1_${i}',null,false`;
       }
-      return `<div class="card"><strong>${roleLabel}</strong>
+      // A completed card starts a new set — give it a little top spacing so each
+      // event's completed+verified pair reads as one group.
+      const setStyle = multi ? ' style="border-top:3px solid #cfe8d6;margin-top:16px"' : '';
+      return `<div class="card"${setStyle}><strong>${evName}${roleLabel}</strong>
         <div class="muted">${esc(WDFULL[o.weekday]||o.weekday)} ${esc(o.date)} ${esc(o.time||"")} • ${esc(o.status)} • ${esc((o.assignee_names||[]).join(", ")||"—")}</div>
         <label>Date</label><input type="date" id="co_date_${i}" value="${esc(o.date)}"/>
         <label>Post time (24h)</label><input type="time" id="co_time_${i}" value="${esc(o.time||"")}"/>

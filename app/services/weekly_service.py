@@ -45,9 +45,23 @@ def _doer_mention(inst: dict) -> str:
                     inst.get("Doer Telegram User ID"))
 
 
+def _assignee_staff_ids(inst: dict) -> list[str]:
+    raw = str(inst.get("Assignee Staff IDs") or "")
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
 def _assignee_tg_ids(inst: dict) -> list[str]:
     """All Telegram ids that may act on this occurrence (several cleaners can be
-    tagged). Falls back to the single Doer."""
+    tagged). Prefers the assigned Staff IDs and resolves their CURRENT Telegram id
+    live, so a cleaner who links Telegram after being assigned still gets tagged /
+    can submit. Falls back to stored Telegram ids, then the single Doer."""
+    out = []
+    for sid in _assignee_staff_ids(inst):
+        s = staff_repo.get_by_staff_id(sid)
+        if s and s.get("Telegram User ID"):
+            out.append(str(s.get("Telegram User ID")))
+    if out:
+        return out
     raw = str(inst.get("Assignee Telegram IDs") or "")
     ids = [x.strip() for x in raw.split(",") if x.strip()]
     if not ids and str(inst.get("Doer Telegram User ID") or ""):
@@ -56,6 +70,23 @@ def _assignee_tg_ids(inst: dict) -> list[str]:
 
 
 def _assignees_mention(inst: dict) -> str:
+    # Mention by Staff ID when present (shows the name even if the staffer hasn't
+    # linked Telegram yet); otherwise fall back to the stored Telegram ids.
+    sids = _assignee_staff_ids(inst)
+    if sids:
+        out = []
+        for sid in sids:
+            s = staff_repo.get_by_staff_id(sid)
+            name = str((s or {}).get("Staff Name") or "")
+            tg = str((s or {}).get("Telegram User ID") or "")
+            uname = str((s or {}).get("Telegram Username") or "").lstrip("@")
+            if uname:
+                out.append(f"@{uname}")
+            elif tg:
+                out.append(f'<a href="tg://user?id={tg}">{_html.escape(name or "staff")}</a>')
+            else:
+                out.append(_html.escape(name or "staff"))
+        return ", ".join(out)
     ids = _assignee_tg_ids(inst)
     if not ids:
         return _doer_mention(inst)
@@ -196,17 +227,42 @@ def _week_dates(ref: date) -> tuple[date, set]:
     return monday, {(monday + timedelta(days=i)).isoformat() for i in range(7)}
 
 
+def _dedupe_cleaning(event_id: str, role: str, week: str) -> dict | None:
+    """Collapse duplicate occurrences for (event, role, week) to a single row.
+    Keeps the best one — a posted/finished row wins over a bare pending one —
+    and deletes the rest. Returns the survivor (or None)."""
+    rows = repo.cleaning_instances_for_week(event_id, role, week)
+    if not rows:
+        return None
+    def _score(r):
+        posted = 1 if str(r.get("Group Message ID")) else 0
+        done = 1 if str(r.get("Status")) != repo.ST_PENDING else 0
+        assigned = 1 if str(r.get("Assignee Staff IDs") or r.get("Assignee Telegram IDs") or "") else 0
+        return (done, posted, assigned, str(r.get("Updated At") or ""))
+    rows.sort(key=_score, reverse=True)
+    survivor = rows[0]
+    for extra in rows[1:]:
+        repo.delete_instance(str(extra.get("Instance ID")))
+    # Backfill the week marker on the survivor if it's a legacy row.
+    if not str(survivor.get("Cleaning Week") or ""):
+        repo.update_instance(str(survivor.get("Instance ID")), {"Cleaning Week": week})
+    return survivor
+
+
 def ensure_cleaning_instances(ref: date) -> None:
     """Generate this week's General Cleaning occurrences from the official cleaning
     schedule: a 'completed sheet' occurrence (the cleaners, on the clean weekday)
     and a 'verified sheet' occurrence (the verifier, the next day). Skips creating
-    one whose window already closed. Idempotent per (event, role, week)."""
+    one whose window already closed. Idempotent per (event, role, cleaning week) —
+    the week marker is stable even after a date is moved, so no duplicates form."""
     from app.repositories import cleaning_schedule_repo as cs
     now = clock.now()
     monday, week_dates = _week_dates(ref)
+    week = monday.isoformat()
     WD = constants.WEEKDAYS
 
     def _staff_tg(ids):
+        # Return (staff, telegram_id) for assignees that have linked Telegram.
         out = []
         for sid in ids:
             s = staff_repo.get_by_staff_id(sid)
@@ -222,40 +278,44 @@ def ensure_cleaning_instances(ref: date) -> None:
             continue
         clean_date = monday + timedelta(days=WD.index(clean_wd))
         verify_date = clean_date + timedelta(days=1)
-        all_dates = week_dates | {verify_date.isoformat()}
 
-        # Completed-sheet occurrence (the cleaners).
-        if not repo.cleaning_instance_for(eid, "completed", all_dates):
-            cleaners = _staff_tg(cs.cleaner_ids(ev))
+        # Completed-sheet occurrence (the cleaners). Persist assignees by Staff ID
+        # so assignment sticks even before a cleaner has linked Telegram.
+        if not _dedupe_cleaning(eid, "completed", week):
+            cleaner_sids = [s for s in cs.cleaner_ids(ev) if s]
+            cleaners = _staff_tg(cleaner_sids)
             cutoff_iso = _cutoff_at(clean_date, str(ev.get("Clean Time") or ""),
                                     str(ev.get("Clean Cutoff") or ""))
             cut = clock.from_iso(cutoff_iso)
             if not (cut and cut < now):
-                primary = cleaners[0][0] if cleaners else None
+                primary = staff_repo.get_by_staff_id(cleaner_sids[0]) if cleaner_sids else None
                 repo.add_instance(
                     weekly_id="", title=f"{label} — completed sheet",
                     date_iso=clean_date.isoformat(), weekday=clean_wd, doer=primary,
                     time=str(ev.get("Clean Time") or ""), cutoff_at=cutoff_iso,
                     assignee_tg_ids=[tg for _s, tg in cleaners],
+                    assignee_staff_ids=cleaner_sids,
                     reminder_times=str(ev.get("Clean Reminder Times") or ""),
-                    cleaning_event_id=eid, cleaning_role="completed")
+                    cleaning_event_id=eid, cleaning_role="completed", cleaning_week=week)
 
         # Verified-sheet occurrence (one verifier, the next day).
-        if not repo.cleaning_instance_for(eid, "verified", all_dates):
-            vfy = _staff_tg([str(ev.get("Verifier Staff ID") or "")] if ev.get("Verifier Staff ID") else [])
+        if not _dedupe_cleaning(eid, "verified", week):
+            vfy_sids = [str(ev.get("Verifier Staff ID"))] if ev.get("Verifier Staff ID") else []
+            vfy = _staff_tg(vfy_sids)
             cutoff_iso = _cutoff_at(verify_date, str(ev.get("Verify Time") or ""),
                                     str(ev.get("Verify Cutoff") or ""))
             cut = clock.from_iso(cutoff_iso)
             if not (cut and cut < now):
-                primary = vfy[0][0] if vfy else None
+                primary = staff_repo.get_by_staff_id(vfy_sids[0]) if vfy_sids else None
                 repo.add_instance(
                     weekly_id="", title=f"{label} — verified sheet",
                     date_iso=verify_date.isoformat(),
                     weekday=verify_date.strftime("%a").upper(), doer=primary,
                     time=str(ev.get("Verify Time") or ""), cutoff_at=cutoff_iso,
                     assignee_tg_ids=[tg for _s, tg in vfy],
+                    assignee_staff_ids=vfy_sids,
                     reminder_times=str(ev.get("Verify Reminder Times") or ""),
-                    cleaning_event_id=eid, cleaning_role="verified")
+                    cleaning_event_id=eid, cleaning_role="verified", cleaning_week=week)
 
 
 async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None,
@@ -277,6 +337,7 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
         tg = [str(s.get("Telegram User ID")) for s in staffs if s.get("Telegram User ID")]
         primary = staffs[0] if staffs else None
         changes.update({
+            "Assignee Staff IDs": ",".join(str(s.get("Staff ID", "")) for s in staffs),
             "Assignee Telegram IDs": ",".join(tg),
             "Doer Staff ID": str((primary or {}).get("Staff ID", "")),
             "Doer Name": str((primary or {}).get("Staff Name", "")),

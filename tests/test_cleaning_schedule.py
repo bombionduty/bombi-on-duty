@@ -24,7 +24,7 @@ def test_ensure_cleaning_generates_completed_and_verified(monkeypatch):
     staff = {"S1": _staff("S1", 101, "Carol"), "S2": _staff("S2", 102, "Angel"),
              "S3": _staff("S3", 103, "Allyssa")}
     monkeypatch.setattr(ws.staff_repo, "get_by_staff_id", lambda s: staff.get(s))
-    monkeypatch.setattr(ws.repo, "cleaning_instance_for", lambda eid, role, dates: None)
+    monkeypatch.setattr(ws.repo, "cleaning_instances_for_week", lambda eid, role, wk: [])
     created = []
     monkeypatch.setattr(ws.repo, "add_instance", lambda **kw: created.append(kw))
     monkeypatch.setattr(ws.clock, "now", lambda: ws.clock.from_iso("2026-12-21T06:00:00+08:00"))
@@ -34,8 +34,32 @@ def test_ensure_cleaning_generates_completed_and_verified(monkeypatch):
     assert set(roles) == {"completed", "verified"}
     assert roles["completed"]["date_iso"] == "2026-12-24"
     assert roles["completed"]["assignee_tg_ids"] == ["101", "102"]   # both cleaners tagged
+    assert roles["completed"]["assignee_staff_ids"] == ["S1", "S2"]  # persisted by staff id
+    assert roles["completed"]["cleaning_week"] == "2026-12-21"       # stable week marker
     assert roles["verified"]["date_iso"] == "2026-12-25"             # next day
     assert roles["verified"]["assignee_tg_ids"] == ["103"]           # the verifier
+    assert roles["verified"]["cleaning_week"] == "2026-12-21"        # same cleaning week
+
+
+def test_dedupe_collapses_duplicate_occurrences(monkeypatch):
+    """Duplicate occurrences for the same event+role+week collapse to one; a posted
+    row wins over bare pending ones, and the extras are deleted."""
+    posted = {"Instance ID": "I-posted", "Group Message ID": "9",
+              "Status": ws.repo.ST_PENDING, "Assignee Staff IDs": "S1",
+              "Cleaning Week": "2026-12-21", "Updated At": "2026-12-21T01:00:00+08:00"}
+    bare1 = {"Instance ID": "I-b1", "Group Message ID": "", "Status": ws.repo.ST_PENDING,
+             "Assignee Staff IDs": "", "Cleaning Week": "2026-12-21"}
+    bare2 = {"Instance ID": "I-b2", "Group Message ID": "", "Status": ws.repo.ST_PENDING,
+             "Assignee Staff IDs": "", "Cleaning Week": "2026-12-21"}
+    monkeypatch.setattr(ws.repo, "cleaning_instances_for_week",
+                        lambda eid, role, wk: [posted, bare1, bare2])
+    deleted = []
+    monkeypatch.setattr(ws.repo, "delete_instance", lambda iid: deleted.append(iid) or True)
+    monkeypatch.setattr(ws.repo, "update_instance", lambda iid, ch: True)
+
+    survivor = ws._dedupe_cleaning("E1", "completed", "2026-12-21")
+    assert survivor["Instance ID"] == "I-posted"       # posted row kept
+    assert set(deleted) == {"I-b1", "I-b2"}            # duplicates removed
 
 
 def test_cleaning_card_tags_all_cleaners(monkeypatch):

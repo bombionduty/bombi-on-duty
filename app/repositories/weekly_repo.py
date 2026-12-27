@@ -132,8 +132,10 @@ def open_instances() -> list[dict]:
 def add_instance(*, weekly_id: str, title: str, date_iso: str, weekday: str,
                  doer: dict | None, time: str, cutoff_at: str,
                  requires_verification: bool = False,
-                 assignee_tg_ids: list | None = None, reminder_times: str = "",
-                 cleaning_event_id: str = "", cleaning_role: str = "") -> dict:
+                 assignee_tg_ids: list | None = None,
+                 assignee_staff_ids: list | None = None, reminder_times: str = "",
+                 cleaning_event_id: str = "", cleaning_role: str = "",
+                 cleaning_week: str = "") -> dict:
     row = {
         "Instance ID": gen_id("WKI"),
         "Weekly ID": weekly_id,
@@ -157,9 +159,11 @@ def add_instance(*, weekly_id: str, title: str, date_iso: str, weekday: str,
         "Cutoff At": cutoff_at,
         "Missing At Cutoff": False,
         "Assignee Telegram IDs": ",".join(str(x) for x in (assignee_tg_ids or []) if str(x)),
+        "Assignee Staff IDs": ",".join(str(x) for x in (assignee_staff_ids or []) if str(x)),
         "Reminder Times": reminder_times or "",
         "Cleaning Event ID": cleaning_event_id or "",
         "Cleaning Role": cleaning_role or "",
+        "Cleaning Week": cleaning_week or "",
         "Created At": _now(),
         "Updated At": _now(),
     }
@@ -167,14 +171,40 @@ def add_instance(*, weekly_id: str, title: str, date_iso: str, weekday: str,
     return row
 
 
-def cleaning_instance_for(event_id: str, role: str, week_dates: set[str]) -> dict | None:
-    """This week's cleaning occurrence for an event + role (completed|verified)."""
+def cleaning_instances_for_week(event_id: str, role: str, week: str) -> list[dict]:
+    """All cleaning occurrences for an event + role (completed|verified) in a given
+    cleaning week (the Monday ISO of the clean week). Legacy rows without a
+    Cleaning Week are matched by falling back to their date's Monday."""
+    from datetime import date as _date, timedelta as _td
+    out = []
     for r in all_instances():
-        if (str(r.get("Cleaning Event ID")) == str(event_id)
-                and str(r.get("Cleaning Role")) == role
-                and str(r.get("Date")) in week_dates):
-            return r
-    return None
+        if (str(r.get("Cleaning Event ID")) != str(event_id)
+                or str(r.get("Cleaning Role")) != role):
+            continue
+        wk = str(r.get("Cleaning Week") or "")
+        if not wk:
+            try:
+                d = _date.fromisoformat(str(r.get("Date")))
+                wk = (d - _td(days=d.weekday())).isoformat()
+            except Exception:
+                wk = ""
+        if wk == str(week):
+            out.append(r)
+    return out
+
+
+def cleaning_instance_for(event_id: str, role: str, week: str) -> dict | None:
+    """First cleaning occurrence for an event + role in a cleaning week, or None."""
+    rows = cleaning_instances_for_week(event_id, role, week)
+    return rows[0] if rows else None
+
+
+def delete_instance(instance_id: str) -> bool:
+    try:
+        return _inst().delete("Instance ID", instance_id) > 0
+    except Exception as e:
+        log.debug("instance delete failed: %s", e)
+        return False
 
 
 def instances_in_week(week_dates: set[str]) -> list[dict]:
