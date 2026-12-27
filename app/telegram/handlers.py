@@ -439,6 +439,18 @@ async def cmd_test(update, ctx):
 
 
 # ============================================================ callback queries
+async def _safe_edit(chat_id, message_id, text, reply_markup=None) -> bool:
+    """Best-effort card edit. A review card may be too old to edit, or the edit may
+    blip during a deploy — that must NOT abort the sign-off (task already recorded)
+    or swallow the follow-up group notice. Returns True if the edit succeeded."""
+    try:
+        await notify.edit_message(chat_id, message_id, text, reply_markup=reply_markup)
+        return True
+    except Exception:
+        log.debug("review card edit failed (old/transient); continuing")
+        return False
+
+
 async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     data = q.data or ""
@@ -502,17 +514,21 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             ct = task.get("Checklist Type")
             assignee = task.get("Assigned Staff Name") or "staff"
             oic = staff_repo.current_oic()
+            signed_text = (f"✅ <b>Final sign-off by Admin</b> — "
+                           f"{messages.esc(ct)} ({messages.esc(assignee)})")
             if is_admin:
                 # Final sign-off (and the override path when the OIC hasn't acted).
                 if task.get("Admin Verified At"):
+                    # Already recorded — repair the card in case the first edit didn't
+                    # land, so the admin can see it IS signed off, then acknowledge.
+                    await _safe_edit(q.message.chat_id, q.message.message_id, signed_text)
                     return await q.answer("Already signed off ✅")
                 override = not task.get("OIC Verified At")
                 task_repo.update(str(rv["Task ID"]), {
                     "Admin Verified By": reviewer_name, "Admin Verified At": clock.iso(clock.now()),
                     "Evidence Status": constants.EV_COMPLETE, "Review Required": False})
                 reviews.resolve(review_id, uid, "Admin Verified")
-                await notify.edit_message(q.message.chat_id, q.message.message_id,
-                    f"✅ <b>Final sign-off by Admin</b> — {messages.esc(ct)} ({messages.esc(assignee)})")
+                await _safe_edit(q.message.chat_id, q.message.message_id, signed_text)
                 await notify.send_message(group_chat,
                     f"✅ {messages.esc(ct)} evidence — <b>final sign-off by Admin</b> "
                     f"({messages.esc(assignee)}).")
@@ -529,7 +545,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 "OIC Verified By": reviewer_name, "OIC Verified At": clock.iso(clock.now()),
                 "Evidence Status": constants.EV_COMPLETE, "Review Required": False})
             reviews.resolve(review_id, uid, "OIC Verified")
-            await notify.edit_message(q.message.chat_id, q.message.message_id,
+            await _safe_edit(q.message.chat_id, q.message.message_id,
                 f"✅ <b>Verified by {messages.esc(reviewer_name)}</b> (Store OIC) — "
                 f"sent to Admin for final sign-off")
             await notify.send_message(group_chat,
@@ -566,7 +582,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             if not is_admin:
                 return await q.answer("Admin only.", show_alert=True)
             await task_service.request_reupload_in_group(task)
-            await notify.edit_message(q.message.chat_id, q.message.message_id,
+            await _safe_edit(q.message.chat_id, q.message.message_id,
                 f"📸 <b>Re-upload requested in the group</b> — {messages.esc(task.get('Checklist Type'))} "
                 f"({messages.esc(assignee)}). Once they post it, use <b>Complete as admin</b> on the "
                 f"Today tab to add it and verify.")
@@ -587,7 +603,7 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 "Admin Verified By": reviewer_name, "Admin Verified At": clock.iso(clock.now()),
             })
             reviews.resolve(review_id, uid, "Marked Not Done")
-            await notify.edit_message(q.message.chat_id, q.message.message_id,
+            await _safe_edit(q.message.chat_id, q.message.message_id,
                 f"🔴 <b>Marked Not Done by Admin</b> — {messages.esc(task.get('Checklist Type'))} "
                 f"({messages.esc(assignee)}).")
             await notify.send_message(group_chat,
