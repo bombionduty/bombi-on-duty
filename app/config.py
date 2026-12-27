@@ -10,13 +10,31 @@ breaking later in a confusing way.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import pathlib
 from functools import lru_cache
 from typing import Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _asset_token(rel_path: str) -> str:
+    """A short hash of a Mini App file, used as a ?v= cache-buster on its URL.
+    It changes ONLY when that file changes, so Telegram (which caches a WebApp by
+    its exact URL and ignores no-store) reloads a fresh page after a deploy, while
+    buttons sent between frontend changes keep working."""
+    try:
+        p = pathlib.Path(__file__).parent / "static" / rel_path
+        return hashlib.md5(p.read_bytes()).hexdigest()[:8]
+    except Exception:
+        return "1"
+
+
+_ADMIN_ASSET_V = _asset_token("admin/app.js")
+_STAFF_ASSET_V = _asset_token("staff/app.js")
 
 
 class Settings(BaseSettings):
@@ -90,11 +108,11 @@ class Settings(BaseSettings):
 
     @property
     def staff_miniapp_url(self) -> str:
-        return f"{self.base_url}/static/staff/index.html"
+        return f"{self.base_url}/static/staff/index.html?v={_STAFF_ASSET_V}"
 
     @property
     def admin_miniapp_url(self) -> str:
-        return f"{self.base_url}/static/admin/index.html"
+        return f"{self.base_url}/static/admin/index.html?v={_ADMIN_ASSET_V}"
 
     @property
     def owner_email_list(self) -> list[str]:

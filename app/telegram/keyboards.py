@@ -40,7 +40,7 @@ def admin_controls_button() -> InlineKeyboardMarkup:
 def schedule_editor_button() -> InlineKeyboardMarkup:
     """Private-chat web_app button that opens the Admin Mini App straight to the
     Schedule tab (used by the OIC to reassign staff)."""
-    url = get_settings().admin_miniapp_url + "?page=schedule"
+    url = get_settings().admin_miniapp_url + "&page=schedule"
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton("📅 Edit Schedule", web_app=WebAppInfo(url=url))]]
     )
@@ -84,7 +84,7 @@ def announcement_ack_button(announcement_id: str) -> InlineKeyboardMarkup:
 
 
 def summary_buttons(date_iso: str) -> InlineKeyboardMarkup:
-    admin_url = get_settings().admin_miniapp_url + f"?page=evidence&date={date_iso}"
+    admin_url = get_settings().admin_miniapp_url + f"&page=evidence&date={date_iso}"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🖼 View All Evidence", web_app=__webapp(admin_url))],
         [InlineKeyboardButton("📤 Send Evidence Here", callback_data=f"sendev:all:{date_iso}")],
@@ -94,7 +94,7 @@ def summary_buttons(date_iso: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton("Closing", callback_data=f"sendev:Closing Check:{date_iso}"),
         ],
         [InlineKeyboardButton("📊 Open Daily Report", web_app=__webapp(
-            get_settings().admin_miniapp_url + f"?page=today&date={date_iso}"))],
+            get_settings().admin_miniapp_url + f"&page=today&date={date_iso}"))],
     ])
 
 
