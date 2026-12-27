@@ -125,12 +125,27 @@ def _cutoff_at(occ: date, time_str: str, cutoff_str: str) -> str:
 
 
 # ---------------------------------------------------------------- generation
+def _occurrence_for(d_def: dict, ref: date) -> date | None:
+    """The date this week's occurrence of a weekly task falls on. A General
+    Cleaning task follows the per-week General Cleaning day override (if set for
+    this week); every other task uses its fixed weekday."""
+    if as_bool(d_def.get("General Cleaning")):
+        try:
+            from app.repositories import cleaning_repo
+            override = cleaning_repo.get_for_week(ref)
+            if override:
+                return override
+        except Exception:
+            pass
+    return _this_week_occurrence(str(d_def.get("Weekday") or ""), ref)
+
+
 def ensure_instances(ref: date) -> None:
     """Make sure this week's occurrence row exists for every active weekly task,
     so the admin can override its doer any time during the week before it posts."""
     now = clock.now()
     for d in repo.active_defs():
-        occ = _this_week_occurrence(str(d.get("Weekday") or ""), ref)
+        occ = _occurrence_for(d, ref)
         if not occ:
             continue
         if repo.instance_for(str(d["Weekly ID"]), occ.isoformat()):
@@ -148,10 +163,57 @@ def ensure_instances(ref: date) -> None:
             doer = staff_repo.get_by_staff_id(did)
         repo.add_instance(
             weekly_id=str(d["Weekly ID"]), title=str(d.get("Title") or ""),
-            date_iso=occ.isoformat(), weekday=str(d.get("Weekday") or ""),
+            date_iso=occ.isoformat(), weekday=occ.strftime("%a").upper(),
             doer=doer, time=str(d.get("Time") or ""), cutoff_at=cutoff_iso,
             requires_verification=as_bool(d.get("Requires Verification")),
         )
+
+
+async def apply_cleaning_day(ref: date, new_date: date) -> dict:
+    """Relocate this week's General Cleaning occurrence(s) to new_date after the
+    admin sets the week's cleaning day. A pending, un-posted instance is moved;
+    if none exists yet one is created; an already-posted/acted one is left alone
+    (it can't be silently un-sent). Returns {moved, created, locked} titles."""
+    monday = new_date - timedelta(days=new_date.weekday())
+    week_dates = {(monday + timedelta(days=i)).isoformat() for i in range(7)}
+    target = new_date.isoformat()
+    now = clock.now()
+    moved: list[str] = []
+    created: list[str] = []
+    locked: list[str] = []
+    for d in repo.general_cleaning_defs():
+        wid = str(d["Weekly ID"])
+        existing = [r for r in repo.all_instances()
+                    if str(r.get("Weekly ID")) == wid and str(r.get("Date")) in week_dates]
+        if any(str(r.get("Date")) == target for r in existing):
+            continue  # already on the chosen day
+        cutoff_iso = _cutoff_at(new_date, str(d.get("Time") or ""), str(d.get("Cutoff Time") or ""))
+        movable = next((r for r in existing
+                        if str(r.get("Status")) == repo.ST_PENDING
+                        and not str(r.get("Group Message ID"))), None)
+        if movable:
+            repo.update_instance(str(movable["Instance ID"]), {
+                "Date": target, "Weekday": new_date.strftime("%a").upper(),
+                "Cutoff At": cutoff_iso})
+            moved.append(str(d.get("Title") or ""))
+            continue
+        if existing:
+            locked.append(str(d.get("Title") or ""))  # posted/acted — leave it
+            continue
+        cut = clock.from_iso(cutoff_iso)
+        if cut and cut < now:
+            continue  # window already closed — don't create a would-be-missed row
+        doer = None
+        did = str(d.get("Default Doer Staff ID") or "")
+        if did:
+            doer = staff_repo.get_by_staff_id(did)
+        repo.add_instance(
+            weekly_id=wid, title=str(d.get("Title") or ""), date_iso=target,
+            weekday=new_date.strftime("%a").upper(), doer=doer,
+            time=str(d.get("Time") or ""), cutoff_at=cutoff_iso,
+            requires_verification=as_bool(d.get("Requires Verification")))
+        created.append(str(d.get("Title") or ""))
+    return {"moved": moved, "created": created, "locked": locked}
 
 
 # ------------------------------------------------------------------- card

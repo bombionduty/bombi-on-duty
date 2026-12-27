@@ -660,6 +660,7 @@ async def admin_weekly(caller: Caller = Depends(current_caller)):
             "default_doer_staff_id": str(d.get("Default Doer Staff ID") or ""),
             "default_doer_name": d.get("Default Doer Name"),
             "requires_verification": as_bool(d.get("Requires Verification")),
+            "general_cleaning": as_bool(d.get("General Cleaning")),
             "active": as_bool(d.get("Active")),
         })
     # This week's instances (Mon–Sun), so the admin can override a week's doer.
@@ -707,6 +708,7 @@ async def admin_weekly_save(payload: dict, caller: Caller = Depends(current_call
             "Default Doer Staff ID": did,
             "Default Doer Name": (doer or {}).get("Staff Name", "") if doer else "",
             "Requires Verification": bool(payload.get("requires_verification")),
+            "General Cleaning": bool(payload.get("general_cleaning")),
             "Active": True,
         }
         weekly_repo.update_def(payload["weekly_id"], changes)
@@ -718,8 +720,52 @@ async def admin_weekly_save(payload: dict, caller: Caller = Depends(current_call
         reminder_times=payload.get("reminder_times", ""),
         cutoff_time=payload.get("cutoff_time", ""),
         default_doer=doer, requires_verification=bool(payload.get("requires_verification")),
+        general_cleaning=bool(payload.get("general_cleaning")),
         created_by=(caller.staff or {}).get("Staff Name", ""))
     return {"ok": True}
+
+
+@router.get("/admin/cleaning-day")
+async def admin_cleaning_day(caller: Caller = Depends(current_caller)):
+    """This week's General Cleaning day: the per-week override (if set) and the
+    default(s) from the flagged weekly task(s)."""
+    _admin(caller)
+    from app.repositories import cleaning_repo
+    from datetime import timedelta
+    today = clock.today()
+    monday = cleaning_repo.week_start(today)
+    override = cleaning_repo.get_for_week(today)
+    WD = list(constants.WEEKDAYS)
+    defaults = []
+    for d in weekly_repo.general_cleaning_defs():
+        wd = str(d.get("Weekday") or "").upper()
+        try:
+            default_date = (monday + timedelta(days=WD.index(wd))).isoformat() if wd in WD else ""
+        except Exception:
+            default_date = ""
+        defaults.append({"title": d.get("Title"), "weekday": wd, "default_date": default_date})
+    return {
+        "week_start": monday.isoformat(),
+        "override_date": override.isoformat() if override else "",
+        "tasks": defaults,
+    }
+
+
+@router.post("/admin/cleaning-day")
+async def admin_cleaning_day_set(payload: dict, caller: Caller = Depends(current_caller)):
+    """Set (or clear) this week's General Cleaning day and relocate this week's
+    general-cleaning occurrence(s) to it."""
+    _admin(caller)
+    from app.repositories import cleaning_repo
+    from app.services import weekly_service
+    raw = str(payload.get("date") or "").strip()
+    new_date = clock.parse_date(raw) if raw else None
+    ref = new_date or clock.today()
+    cleaning_repo.set_for_week(ref, new_date, by=str(caller.tg_id))
+    result = {"moved": [], "created": [], "locked": []}
+    if new_date:
+        result = await weekly_service.apply_cleaning_day(ref, new_date)
+    return {"ok": True, **result}
 
 
 @router.post("/admin/weekly/override")

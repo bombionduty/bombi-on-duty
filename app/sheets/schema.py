@@ -38,6 +38,9 @@ SHIFT_REMINDERS = "Shift Reminders"
 # ---- Per-date manual on/off for any Feed notification ----
 NOTIFICATION_SKIPS = "Notification Skips"
 
+# ---- Per-week General Cleaning day override (holidays move the cleaning day) ----
+GENERAL_CLEANING_DAYS = "General Cleaning Days"
+
 # ---- Owner Mode (Bombi On Call) — completely separate from staff data ----
 ADMIN_TASKS = "AdminTasks"
 ADMIN_RECURRING = "AdminRecurring"
@@ -152,7 +155,7 @@ HEADERS: dict[str, list[str]] = {
     WEEKLY_TASKS: [
         "Weekly ID", "Title", "Instructions", "Weekday", "Time",
         "Reminder Times", "Cutoff Time", "Default Doer Staff ID",
-        "Default Doer Name", "Requires Verification", "Active",
+        "Default Doer Name", "Requires Verification", "General Cleaning", "Active",
         "Created By", "Created At", "Updated At",
     ],
     WEEKLY_INSTANCES: [
@@ -174,6 +177,11 @@ HEADERS: dict[str, list[str]] = {
     # One row per (date, kind, ref) the admin has toggled OFF for that day.
     NOTIFICATION_SKIPS: [
         "Key", "Date", "Kind", "Ref", "Skipped", "Updated At", "Updated By",
+    ],
+    # One row per week whose General Cleaning day was moved (e.g. a holiday week).
+    # Week Start is the Monday ISO date; Date is the chosen cleaning date.
+    GENERAL_CLEANING_DAYS: [
+        "Week Start", "Date", "Updated At", "Updated By",
     ],
 
     # ---- Owner Mode tabs (separate from all staff data above) ----

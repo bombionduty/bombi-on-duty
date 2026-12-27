@@ -246,6 +246,7 @@ const PAGE_FN = {
   /* ------------------------------------------------ WEEKLY ACCOUNTABILITY */
   async weekly(app) {
     const data = await api(`/api/admin/weekly`);
+    const cleaning = await api(`/api/admin/cleaning-day`).catch(() => ({ tasks: [] }));
     const staff = (await api(`/api/admin/staff`)).staff.filter(s => isTrue(s.Active));
     const WD = ["MON","TUE","WED","THU","FRI","SAT","SUN"];
     const WDFULL = { MON:"Monday", TUE:"Tuesday", WED:"Wednesday", THU:"Thursday",
@@ -264,6 +265,20 @@ const PAGE_FN = {
           then a <b>different</b> staffer (next shift or the OIC) photographs it again
           with their verification checks. Both happen in the staff group by photo.</p>
       </div>`;
+
+    // ---- General Cleaning day (per-week override) ----
+    if (cleaning.tasks && cleaning.tasks.length) {
+      const defNote = cleaning.tasks.map(t =>
+        `${esc(t.title)} — normally ${esc(WDFULL[t.weekday]||t.weekday||"—")}`).join("; ");
+      h += `<div class="card" style="background:#eafaf0">
+        <h2>🧹 General Cleaning day</h2>
+        <p class="sub">${defNote}. The cleaning checklist <b>and its own reminders</b> follow this day.
+          Change it only for a holiday week — leave blank to use the normal day.</p>
+        <label>This week's cleaning day</label>
+        <input type="date" id="cleaning_date" value="${esc(cleaning.override_date||"")}"/>
+        <button class="ghost" onclick="saveCleaningDay()">💾 Set this week's cleaning day</button>
+        ${cleaning.override_date ? `<button class="ghost" onclick="clearCleaningDay()">↩︎ Use the normal day</button>` : ""}</div>`;
+    }
 
     // ---- This week's occurrences (with per-week doer override) ----
     h += `<div class="card" style="background:#fff7f0"><h2>📅 This week</h2>
@@ -294,6 +309,10 @@ const PAGE_FN = {
           <input type="checkbox" id="wt_verify_${d.weekly_id}" style="width:auto" ${d.requires_verification?"checked":""}/>
           Require a 2nd person to verify (two-step)</label>
         <p class="muted" style="margin-top:4px">Off = one photo completes it. On = the doer submits, then a different staffer/OIC replies with a photo to verify.</p>
+        <label style="display:flex;align-items:center;gap:8px;font-weight:500;margin-top:10px">
+          <input type="checkbox" id="wt_gc_${d.weekly_id}" style="width:auto" ${d.general_cleaning?"checked":""}/>
+          🧹 This is a General Cleaning task (follows the cleaning day)</label>
+        <p class="muted" style="margin-top:4px">On = this checklist + its reminders move to the week's General Cleaning day (set above) on holiday weeks.</p>
         <button class="ghost" onclick="saveWeekly('${d.weekly_id}')">💾 Save</button>
         <button class="ghost" onclick="deleteWeekly('${d.weekly_id}')">🗑 Remove</button></div>`;
     });
@@ -311,6 +330,9 @@ const PAGE_FN = {
         <input type="checkbox" id="nw_verify" style="width:auto"/>
         Require a 2nd person to verify (two-step)</label>
       <p class="muted" style="margin-top:4px">Leave OFF for a simple one-photo task. Turn ON only if you want a different person to verify the same sheet.</p>
+      <label style="display:flex;align-items:center;gap:8px;font-weight:500;margin-top:10px">
+        <input type="checkbox" id="nw_gc" style="width:auto"/>
+        🧹 This is a General Cleaning task (follows the cleaning day)</label>
       <button onclick="addWeekly()">➕ Add weekly task</button></div>`;
     app.innerHTML = h;
   },
@@ -595,7 +617,8 @@ async function addWeekly() {
     weekday: val("nw_day"), time: val("nw_time"),
     reminder_times: val("nw_rem"), cutoff_time: val("nw_cut"),
     default_doer_staff_id: val("nw_doer"),
-    requires_verification: document.getElementById("nw_verify").checked } });
+    requires_verification: document.getElementById("nw_verify").checked,
+    general_cleaning: document.getElementById("nw_gc").checked } });
   toast("✅ Weekly task added");
   go("weekly");
 }
@@ -606,8 +629,30 @@ async function saveWeekly(id) {
     weekday: val(`wt_day_${id}`), time: val(`wt_time_${id}`),
     reminder_times: val(`wt_rem_${id}`), cutoff_time: val(`wt_cut_${id}`),
     default_doer_staff_id: val(`wt_doer_${id}`),
-    requires_verification: document.getElementById(`wt_verify_${id}`).checked } });
+    requires_verification: document.getElementById(`wt_verify_${id}`).checked,
+    general_cleaning: document.getElementById(`wt_gc_${id}`).checked } });
   toast("Saved");
+  go("weekly");
+}
+async function saveCleaningDay() {
+  const date = val("cleaning_date");
+  if (!date) { toast("Pick a date (or tap 'Use the normal day' to clear)."); return; }
+  try {
+    const r = await api(`/api/admin/cleaning-day`, { method: "POST", body: { date } });
+    const parts = [];
+    if (r.moved && r.moved.length) parts.push(`moved ${r.moved.length}`);
+    if (r.created && r.created.length) parts.push(`scheduled ${r.created.length}`);
+    if (r.locked && r.locked.length) parts.push(`${r.locked.length} already posted (left as-is)`);
+    toast("🧹 Cleaning day set" + (parts.length ? ` — ${parts.join(", ")}` : ""));
+    go("weekly");
+  } catch (e) { toast(e.message || "Could not set the cleaning day"); }
+}
+async function clearCleaningDay() {
+  try {
+    await api(`/api/admin/cleaning-day`, { method: "POST", body: { date: "" } });
+    toast("↩︎ Back to the normal cleaning day");
+    go("weekly");
+  } catch (e) { toast(e.message || "Could not clear"); }
 }
 async function deleteWeekly(id) {
   if (!confirm("Remove this weekly task? Past records stay in the sheet.")) return;

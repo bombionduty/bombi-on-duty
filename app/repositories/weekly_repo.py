@@ -61,7 +61,7 @@ def get_def(weekly_id: str) -> dict | None:
 def add_def(*, title: str, instructions: str, weekday: str, time: str,
             reminder_times: str, cutoff_time: str,
             default_doer: dict | None = None, requires_verification: bool = False,
-            created_by: str = "") -> dict:
+            general_cleaning: bool = False, created_by: str = "") -> dict:
     row = {
         "Weekly ID": gen_id("WK"),
         "Title": title,
@@ -73,6 +73,7 @@ def add_def(*, title: str, instructions: str, weekday: str, time: str,
         "Default Doer Staff ID": str((default_doer or {}).get("Staff ID", "")),
         "Default Doer Name": str((default_doer or {}).get("Staff Name", "")),
         "Requires Verification": bool(requires_verification),
+        "General Cleaning": bool(general_cleaning),
         "Active": True,
         "Created By": str(created_by or ""),
         "Created At": _now(),
@@ -80,6 +81,13 @@ def add_def(*, title: str, instructions: str, weekday: str, time: str,
     }
     _defs().append(row)
     return row
+
+
+def general_cleaning_defs() -> list[dict]:
+    """Active weekly tasks flagged as General Cleaning (they follow the per-week
+    General Cleaning day instead of a fixed weekday)."""
+    from app.repositories.base import as_bool
+    return [d for d in active_defs() if as_bool(d.get("General Cleaning"))]
 
 
 def update_def(weekly_id: str, changes: dict) -> bool:
