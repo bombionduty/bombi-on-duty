@@ -41,6 +41,9 @@ NOTIFICATION_SKIPS = "Notification Skips"
 # ---- Per-week General Cleaning day override (holidays move the cleaning day) ----
 GENERAL_CLEANING_DAYS = "General Cleaning Days"
 
+# ---- Official recurring General Cleaning schedule (clean step + verify step) ----
+CLEANING_SCHEDULE = "Cleaning Schedule"
+
 # ---- Owner Mode (Bombi On Call) — completely separate from staff data ----
 ADMIN_TASKS = "AdminTasks"
 ADMIN_RECURRING = "AdminRecurring"
@@ -166,6 +169,11 @@ HEADERS: dict[str, list[str]] = {
         "Checker Staff ID", "Checker Name", "Checker Telegram User ID",
         "Checker Photo File ID", "Checker Verified At",
         "Group Message ID", "Time", "Cutoff At", "Missing At Cutoff",
+        # General-cleaning support: several assignees may be tagged and ANY of
+        # them can submit the photo; reminder times live on the occurrence; the
+        # cleaning linkage marks completed- vs verified-sheet steps.
+        "Assignee Telegram IDs", "Reminder Times",
+        "Cleaning Event ID", "Cleaning Role",
         "Created At", "Updated At",
     ],
     # Slots encodes "HH:MM=role;HH:MM=role" (role ∈ opener/closer/both/peak/group).
@@ -182,6 +190,17 @@ HEADERS: dict[str, list[str]] = {
     # Week Start is the Monday ISO date; Date is the chosen cleaning date.
     GENERAL_CLEANING_DAYS: [
         "Week Start", "Date", "Updated At", "Updated By",
+    ],
+    # One row per recurring cleaning EVENT. Each event has a clean step (the
+    # cleaners submit the completed sheet) and a verify step the next day (a named
+    # verifier submits the verified sheet). Staff ids are comma-separated.
+    CLEANING_SCHEDULE: [
+        "Event ID", "Label", "Active",
+        "Clean Weekday", "Clean Time", "Clean Reminder Times", "Clean Cutoff",
+        "Cleaner Staff IDs",
+        "Verify Weekday", "Verify Time", "Verify Reminder Times", "Verify Cutoff",
+        "Verifier Staff ID",
+        "Created At", "Updated At",
     ],
 
     # ---- Owner Mode tabs (separate from all staff data above) ----

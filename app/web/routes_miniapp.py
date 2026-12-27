@@ -768,6 +768,100 @@ async def admin_cleaning_day_set(payload: dict, caller: Caller = Depends(current
     return {"ok": True, **result}
 
 
+# ===================================================== GENERAL CLEANING (tab)
+_CLEAN_STATUS = {"Verified": "✅ Done", "Pending": "🟡 Pending", "Missing": "🔴 Missing",
+                 "Doer Done": "🟠 In progress"}
+
+
+@router.get("/admin/cleaning")
+async def admin_cleaning(caller: Caller = Depends(current_caller)):
+    """Official recurring cleaning schedule + this week's occurrences."""
+    _admin(caller)
+    from datetime import timedelta
+    from app.repositories import cleaning_schedule_repo as cs
+    cs.seed_defaults()  # one-time: create the two standard events if none exist
+    events = []
+    for e in cs.active_events():
+        events.append({
+            "event_id": e.get("Event ID"), "label": e.get("Label"),
+            "clean_weekday": e.get("Clean Weekday"), "clean_time": e.get("Clean Time"),
+            "clean_reminder_times": e.get("Clean Reminder Times"),
+            "clean_cutoff": e.get("Clean Cutoff"),
+            "cleaner_staff_ids": cs.cleaner_ids(e),
+            "verify_weekday": e.get("Verify Weekday"), "verify_time": e.get("Verify Time"),
+            "verify_reminder_times": e.get("Verify Reminder Times"),
+            "verify_cutoff": e.get("Verify Cutoff"),
+            "verifier_staff_id": str(e.get("Verifier Staff ID") or ""),
+        })
+    # This week's generated cleaning occurrences.
+    today = clock.today()
+    monday = today - timedelta(days=today.weekday())
+    week_dates = {(monday + timedelta(days=i)).isoformat() for i in range(7)}
+    occ = []
+    for r in weekly_repo.all_instances():
+        if not str(r.get("Cleaning Event ID")) or str(r.get("Date")) not in week_dates:
+            continue
+        tg_ids = [x.strip() for x in str(r.get("Assignee Telegram IDs") or "").split(",") if x.strip()]
+        names = []
+        sids = []
+        for tg in tg_ids:
+            s = staff_repo.get_by_telegram_id(tg)
+            if s:
+                names.append(str(s.get("Staff Name") or ""))
+                sids.append(str(s.get("Staff ID") or ""))
+        occ.append({
+            "instance_id": r.get("Instance ID"), "role": r.get("Cleaning Role"),
+            "title": r.get("Title"), "date": r.get("Date"), "weekday": r.get("Weekday"),
+            "status": _CLEAN_STATUS.get(str(r.get("Status")), str(r.get("Status"))),
+            "assignee_names": names, "assignee_staff_ids": sids,
+        })
+    occ.sort(key=lambda x: (str(x["date"]), 0 if x["role"] == "completed" else 1))
+    return {"events": events, "instances": occ,
+            "staff": staff_repo.active_staff(), "weekdays": list(constants.WEEKDAYS)}
+
+
+@router.post("/admin/cleaning")
+async def admin_cleaning_save(payload: dict, caller: Caller = Depends(current_caller)):
+    """Add / update / remove a recurring cleaning event (the official schedule)."""
+    _admin(caller)
+    from app.repositories import cleaning_schedule_repo as cs
+    action = payload.get("action", "update")
+    if action == "delete":
+        cs.update_event(str(payload["event_id"]), active=False)
+        return {"ok": True}
+    fields = dict(
+        label=payload.get("label", ""),
+        clean_weekday=payload.get("clean_weekday", ""), clean_time=payload.get("clean_time", ""),
+        clean_reminder_times=payload.get("clean_reminder_times", ""),
+        clean_cutoff=payload.get("clean_cutoff", ""),
+        cleaner_staff_ids=[str(s) for s in (payload.get("cleaner_staff_ids") or []) if str(s)],
+        verify_weekday=payload.get("verify_weekday", ""), verify_time=payload.get("verify_time", ""),
+        verify_reminder_times=payload.get("verify_reminder_times", ""),
+        verify_cutoff=payload.get("verify_cutoff", ""),
+        verifier_staff_id=str(payload.get("verifier_staff_id") or ""),
+    )
+    if action == "add":
+        cs.add_event(**fields)
+    else:
+        cs.update_event(str(payload["event_id"]), **fields)
+    return {"ok": True}
+
+
+@router.post("/admin/cleaning/occurrence")
+async def admin_cleaning_occurrence(payload: dict, caller: Caller = Depends(current_caller)):
+    """Per-week override: change a cleaning occurrence's date and/or staff."""
+    _admin(caller)
+    from app.services import weekly_service
+    raw = str(payload.get("date") or "").strip()
+    new_date = clock.parse_date(raw) if raw else None
+    staff_ids = payload.get("staff_ids")
+    if staff_ids is not None:
+        staff_ids = [str(s) for s in staff_ids if str(s)]
+    await weekly_service.set_cleaning_occurrence(
+        str(payload["instance_id"]), new_date=new_date, staff_ids=staff_ids)
+    return {"ok": True}
+
+
 @router.post("/admin/weekly/override")
 async def admin_weekly_override(payload: dict, caller: Caller = Depends(current_caller)):
     """Override the doer for a single week's occurrence (doesn't change the

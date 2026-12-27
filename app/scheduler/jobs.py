@@ -221,6 +221,11 @@ async def _weekly_accountability(now, today) -> None:
     # — not once/day — means a weekly task created mid-day still gets its card in
     # time to post, instead of waiting until the next day's generation.
     weekly_service.ensure_instances(today)
+    # Also generate this week's General Cleaning occurrences (clean + verify).
+    try:
+        weekly_service.ensure_cleaning_instances(today)
+    except Exception:
+        log.exception("ensure_cleaning_instances failed")
 
     # Heal any 'needs verifying' card for a task that's now single-photo (so an
     # already-posted Step-2 message flips to done instead of confusing staff).

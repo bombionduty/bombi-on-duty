@@ -131,7 +131,9 @@ def open_instances() -> list[dict]:
 
 def add_instance(*, weekly_id: str, title: str, date_iso: str, weekday: str,
                  doer: dict | None, time: str, cutoff_at: str,
-                 requires_verification: bool = False) -> dict:
+                 requires_verification: bool = False,
+                 assignee_tg_ids: list | None = None, reminder_times: str = "",
+                 cleaning_event_id: str = "", cleaning_role: str = "") -> dict:
     row = {
         "Instance ID": gen_id("WKI"),
         "Weekly ID": weekly_id,
@@ -154,11 +156,29 @@ def add_instance(*, weekly_id: str, title: str, date_iso: str, weekday: str,
         "Time": time,
         "Cutoff At": cutoff_at,
         "Missing At Cutoff": False,
+        "Assignee Telegram IDs": ",".join(str(x) for x in (assignee_tg_ids or []) if str(x)),
+        "Reminder Times": reminder_times or "",
+        "Cleaning Event ID": cleaning_event_id or "",
+        "Cleaning Role": cleaning_role or "",
         "Created At": _now(),
         "Updated At": _now(),
     }
     _inst().append(row)
     return row
+
+
+def cleaning_instance_for(event_id: str, role: str, week_dates: set[str]) -> dict | None:
+    """This week's cleaning occurrence for an event + role (completed|verified)."""
+    for r in all_instances():
+        if (str(r.get("Cleaning Event ID")) == str(event_id)
+                and str(r.get("Cleaning Role")) == role
+                and str(r.get("Date")) in week_dates):
+            return r
+    return None
+
+
+def instances_in_week(week_dates: set[str]) -> list[dict]:
+    return [r for r in all_instances() if str(r.get("Date")) in week_dates]
 
 
 def update_instance(instance_id: str, changes: dict) -> bool:

@@ -5,7 +5,7 @@
 const PAGES = [
   ["timeline", "Feed"],
   ["today", "Today"], ["schedule", "Schedule"], ["assignments", "Tasks"],
-  ["weekly", "Weekly"], ["reminders", "Reminders"], ["staff", "Staff"],
+  ["weekly", "Weekly"], ["cleaning", "Cleaning"], ["reminders", "Reminders"], ["staff", "Staff"],
   ["checklists", "Checklists"], ["timing", "Timing"], ["evidence", "Evidence"],
   ["recoveries", "Recoveries"], ["reviews", "OIC Reviews"], ["announcements", "Announce"],
   ["reports", "Reports"], ["settings", "Settings"], ["test", "Test"],
@@ -246,7 +246,6 @@ const PAGE_FN = {
   /* ------------------------------------------------ WEEKLY ACCOUNTABILITY */
   async weekly(app) {
     const data = await api(`/api/admin/weekly`);
-    const cleaning = await api(`/api/admin/cleaning-day`).catch(() => ({ tasks: [] }));
     const staff = (await api(`/api/admin/staff`)).staff.filter(s => isTrue(s.Active));
     const WD = ["MON","TUE","WED","THU","FRI","SAT","SUN"];
     const WDFULL = { MON:"Monday", TUE:"Tuesday", WED:"Wednesday", THU:"Thursday",
@@ -264,21 +263,9 @@ const PAGE_FN = {
           Each is one photo-proof item: the <b>doer</b> photographs the finished paper,
           then a <b>different</b> staffer (next shift or the OIC) photographs it again
           with their verification checks. Both happen in the staff group by photo.</p>
+        <p class="sub" style="margin-top:6px">🧹 General Cleaning now has its own
+          <b>Cleaning</b> tab (recurring schedule + reminders + verification).</p>
       </div>`;
-
-    // ---- General Cleaning day (per-week override) ----
-    if (cleaning.tasks && cleaning.tasks.length) {
-      const defNote = cleaning.tasks.map(t =>
-        `${esc(t.title)} — normally ${esc(WDFULL[t.weekday]||t.weekday||"—")}`).join("; ");
-      h += `<div class="card" style="background:#eafaf0">
-        <h2>🧹 General Cleaning day</h2>
-        <p class="sub">${defNote}. The cleaning checklist <b>and its own reminders</b> follow this day.
-          Change it only for a holiday week — leave blank to use the normal day.</p>
-        <label>This week's cleaning day</label>
-        <input type="date" id="cleaning_date" value="${esc(cleaning.override_date||"")}"/>
-        <button class="ghost" onclick="saveCleaningDay()">💾 Set this week's cleaning day</button>
-        ${cleaning.override_date ? `<button class="ghost" onclick="clearCleaningDay()">↩︎ Use the normal day</button>` : ""}</div>`;
-    }
 
     // ---- This week's occurrences (with per-week doer override) ----
     h += `<div class="card" style="background:#fff7f0"><h2>📅 This week</h2>
@@ -309,10 +296,6 @@ const PAGE_FN = {
           <input type="checkbox" id="wt_verify_${d.weekly_id}" style="width:auto" ${d.requires_verification?"checked":""}/>
           Require a 2nd person to verify (two-step)</label>
         <p class="muted" style="margin-top:4px">Off = one photo completes it. On = the doer submits, then a different staffer/OIC replies with a photo to verify.</p>
-        <label style="display:flex;align-items:center;gap:8px;font-weight:500;margin-top:10px">
-          <input type="checkbox" id="wt_gc_${d.weekly_id}" style="width:auto" ${d.general_cleaning?"checked":""}/>
-          🧹 This is a General Cleaning task (follows the cleaning day)</label>
-        <p class="muted" style="margin-top:4px">On = this checklist + its reminders move to the week's General Cleaning day (set above) on holiday weeks.</p>
         <button class="ghost" onclick="saveWeekly('${d.weekly_id}')">💾 Save</button>
         <button class="ghost" onclick="deleteWeekly('${d.weekly_id}')">🗑 Remove</button></div>`;
     });
@@ -330,10 +313,87 @@ const PAGE_FN = {
         <input type="checkbox" id="nw_verify" style="width:auto"/>
         Require a 2nd person to verify (two-step)</label>
       <p class="muted" style="margin-top:4px">Leave OFF for a simple one-photo task. Turn ON only if you want a different person to verify the same sheet.</p>
-      <label style="display:flex;align-items:center;gap:8px;font-weight:500;margin-top:10px">
-        <input type="checkbox" id="nw_gc" style="width:auto"/>
-        🧹 This is a General Cleaning task (follows the cleaning day)</label>
       <button onclick="addWeekly()">➕ Add weekly task</button></div>`;
+    app.innerHTML = h;
+  },
+
+  /* --------------------------------------------------------- CLEANING */
+  async cleaning(app) {
+    const data = await api(`/api/admin/cleaning`);
+    const staff = (data.staff || []).filter(s => isTrue(s.Active));
+    const WD = ["MON","TUE","WED","THU","FRI","SAT","SUN"];
+    const WDFULL = { MON:"Monday", TUE:"Tuesday", WED:"Wednesday", THU:"Thursday",
+                     FRI:"Friday", SAT:"Saturday", SUN:"Sunday" };
+    const sopt1 = (sel) => `<option value="">— none —</option>` + staff.map(s =>
+      `<option value="${esc(s["Staff ID"])}" ${sel===s["Staff ID"]?"selected":""}>${esc(s["Staff Name"])}</option>`).join("");
+    const soptMulti = (ids) => staff.map(s =>
+      `<option value="${esc(s["Staff ID"])}" ${(ids||[]).includes(s["Staff ID"])?"selected":""}>${esc(s["Staff Name"])}</option>`).join("");
+    const wopt = (sel) => WD.map(w => `<option value="${w}" ${sel===w?"selected":""}>${WDFULL[w]}</option>`).join("");
+
+    let h = `<h1>🧹 Cleaning</h1>
+      <div class="card" style="background:#eafaf0"><p class="sub">Set the recurring
+        general-cleaning schedule once. Each event has a <b>clean step</b> (cleaners send the
+        completed sheet) and a <b>verify step</b> the next day (a verifier checks the work and
+        sends the verified sheet). Reminders + photo verification follow whoever's assigned,
+        automatically every week.</p></div>`;
+
+    // ---- This week ----
+    h += `<div class="card" style="background:#fff7f0"><h2>📅 This week</h2>
+      <p class="sub">Change a date or the staff for this week only (e.g. a holiday).
+        Moving a clean day moves its verify day too.</p></div>`;
+    if (!data.instances.length) {
+      h += `<div class="card"><p class="sub">Nothing generated yet. Assign cleaners/verifier
+        in the schedule below and this week's cleanings will appear here.</p></div>`;
+    }
+    data.instances.forEach((o, i) => {
+      const multi = o.role === "completed";
+      const roleLabel = multi ? "🧹 Completed sheet" : "🔎 Verify sheet";
+      h += `<div class="card"><strong>${roleLabel}</strong>
+        <div class="muted">${esc(WDFULL[o.weekday]||o.weekday)} ${esc(o.date)} • ${esc(o.status)} • ${esc((o.assignee_names||[]).join(", ")||"—")}</div>
+        <label>Date (this week)</label><input type="date" id="co_date_${i}" value="${esc(o.date)}"/>
+        <label>${multi ? "Cleaners (pick one or more)" : "Verifier"}</label>
+        <select id="co_staff_${i}" ${multi ? 'multiple size="3"' : ""}>${multi ? soptMulti(o.assignee_staff_ids) : sopt1((o.assignee_staff_ids||[])[0]||"")}</select>
+        <button class="ghost" onclick="saveCleanOccurrence('${esc(o.instance_id)}','co_date_${i}','co_staff_${i}',${multi})">💾 Save this week</button></div>`;
+    });
+
+    // ---- Official schedule ----
+    h += `<div class="card" style="background:#eafaf0"><h2>⭐ Official cleaning schedule</h2></div>`;
+    data.events.forEach(e => {
+      const id = e.event_id;
+      h += `<div class="card"><strong>${esc(e.label||"Cleaning event")}</strong>
+        <label>Name</label><input id="ce_label_${id}" value="${esc(e.label||"")}"/>
+        <p class="sub" style="margin-top:8px;font-weight:700">🧹 Clean step — cleaners send the completed sheet</p>
+        <label>Day</label><select id="ce_cwd_${id}">${wopt(e.clean_weekday)}</select>
+        <label>Time (24h)</label><input id="ce_ct_${id}" value="${esc(e.clean_time||"")}"/>
+        <label>Reminder times (comma)</label><input id="ce_crem_${id}" value="${esc(e.clean_reminder_times||"")}"/>
+        <label>Cutoff</label><input id="ce_ccut_${id}" value="${esc(e.clean_cutoff||"")}"/>
+        <label>Cleaners (pick one or more)</label><select id="ce_cst_${id}" multiple size="3">${soptMulti(e.cleaner_staff_ids)}</select>
+        <p class="sub" style="margin-top:8px;font-weight:700">🔎 Verify step — next day</p>
+        <label>Day</label><select id="ce_vwd_${id}">${wopt(e.verify_weekday)}</select>
+        <label>Time (24h)</label><input id="ce_vt_${id}" value="${esc(e.verify_time||"")}"/>
+        <label>Reminder times (comma)</label><input id="ce_vrem_${id}" value="${esc(e.verify_reminder_times||"")}"/>
+        <label>Cutoff</label><input id="ce_vcut_${id}" value="${esc(e.verify_cutoff||"")}"/>
+        <label>Verifier</label><select id="ce_vst_${id}">${sopt1(e.verifier_staff_id)}</select>
+        <button class="ghost" onclick="saveCleanEvent('${esc(id)}')">💾 Save</button>
+        <button class="ghost" onclick="deleteCleanEvent('${esc(id)}')">🗑 Remove</button></div>`;
+    });
+
+    // ---- Add event ----
+    h += `<div class="card"><h2>➕ Add a cleaning event</h2>
+      <label>Name</label><input id="nce_label" placeholder="e.g. Thursday cleaning"/>
+      <p class="sub" style="margin-top:8px;font-weight:700">🧹 Clean step</p>
+      <label>Day</label><select id="nce_cwd">${wopt("THU")}</select>
+      <label>Time</label><input id="nce_ct" placeholder="14:00"/>
+      <label>Reminder times</label><input id="nce_crem" placeholder="14:30"/>
+      <label>Cutoff</label><input id="nce_ccut" placeholder="16:00"/>
+      <label>Cleaners</label><select id="nce_cst" multiple size="3">${soptMulti([])}</select>
+      <p class="sub" style="margin-top:8px;font-weight:700">🔎 Verify step (next day)</p>
+      <label>Day</label><select id="nce_vwd">${wopt("FRI")}</select>
+      <label>Time</label><input id="nce_vt" placeholder="14:00"/>
+      <label>Reminder times</label><input id="nce_vrem" placeholder="14:30"/>
+      <label>Cutoff</label><input id="nce_vcut" placeholder="16:00"/>
+      <label>Verifier</label><select id="nce_vst">${sopt1("")}</select>
+      <button onclick="addCleanEvent()">➕ Add event</button></div>`;
     app.innerHTML = h;
   },
 
@@ -617,8 +677,7 @@ async function addWeekly() {
     weekday: val("nw_day"), time: val("nw_time"),
     reminder_times: val("nw_rem"), cutoff_time: val("nw_cut"),
     default_doer_staff_id: val("nw_doer"),
-    requires_verification: document.getElementById("nw_verify").checked,
-    general_cleaning: document.getElementById("nw_gc").checked } });
+    requires_verification: document.getElementById("nw_verify").checked } });
   toast("✅ Weekly task added");
   go("weekly");
 }
@@ -629,30 +688,9 @@ async function saveWeekly(id) {
     weekday: val(`wt_day_${id}`), time: val(`wt_time_${id}`),
     reminder_times: val(`wt_rem_${id}`), cutoff_time: val(`wt_cut_${id}`),
     default_doer_staff_id: val(`wt_doer_${id}`),
-    requires_verification: document.getElementById(`wt_verify_${id}`).checked,
-    general_cleaning: document.getElementById(`wt_gc_${id}`).checked } });
+    requires_verification: document.getElementById(`wt_verify_${id}`).checked } });
   toast("Saved");
   go("weekly");
-}
-async function saveCleaningDay() {
-  const date = val("cleaning_date");
-  if (!date) { toast("Pick a date (or tap 'Use the normal day' to clear)."); return; }
-  try {
-    const r = await api(`/api/admin/cleaning-day`, { method: "POST", body: { date } });
-    const parts = [];
-    if (r.moved && r.moved.length) parts.push(`moved ${r.moved.length}`);
-    if (r.created && r.created.length) parts.push(`scheduled ${r.created.length}`);
-    if (r.locked && r.locked.length) parts.push(`${r.locked.length} already posted (left as-is)`);
-    toast("🧹 Cleaning day set" + (parts.length ? ` — ${parts.join(", ")}` : ""));
-    go("weekly");
-  } catch (e) { toast(e.message || "Could not set the cleaning day"); }
-}
-async function clearCleaningDay() {
-  try {
-    await api(`/api/admin/cleaning-day`, { method: "POST", body: { date: "" } });
-    toast("↩︎ Back to the normal cleaning day");
-    go("weekly");
-  } catch (e) { toast(e.message || "Could not clear"); }
 }
 async function deleteWeekly(id) {
   if (!confirm("Remove this weekly task? Past records stay in the sheet.")) return;
@@ -664,6 +702,47 @@ async function saveWeeklyOverride(iid) {
   await api(`/api/admin/weekly/override`, { method: "POST", body: {
     instance_id: iid, doer_staff_id: val(`wi_${iid}`) } });
   toast("Doer updated for this week");
+}
+
+/* -------------------------------------------------------- CLEANING UI */
+function _multiVals(id) {
+  const e = document.getElementById(id);
+  return e ? Array.from(e.selectedOptions).map(o => o.value).filter(Boolean) : [];
+}
+function _cleanEventBody(suffix) {
+  // suffix "" for add-form ids (nce_*), or the event id for edit ids (ce_*_<id>).
+  const g = (base) => suffix === "" ? `nce_${base}` : `ce_${base}_${suffix}`;
+  return {
+    label: val(g("label")),
+    clean_weekday: val(g("cwd")), clean_time: val(g("ct")),
+    clean_reminder_times: val(g("crem")), clean_cutoff: val(g("ccut")),
+    cleaner_staff_ids: _multiVals(g("cst")),
+    verify_weekday: val(g("vwd")), verify_time: val(g("vt")),
+    verify_reminder_times: val(g("vrem")), verify_cutoff: val(g("vcut")),
+    verifier_staff_id: val(g("vst")),
+  };
+}
+async function saveCleanEvent(id) {
+  await api(`/api/admin/cleaning`, { method: "POST",
+    body: { action: "update", event_id: id, ..._cleanEventBody(id) } });
+  toast("Saved ✅"); go("cleaning");
+}
+async function addCleanEvent() {
+  if (!val("nce_label")) { toast("Enter a name."); return; }
+  await api(`/api/admin/cleaning`, { method: "POST",
+    body: { action: "add", ..._cleanEventBody("") } });
+  toast("Added ✅"); go("cleaning");
+}
+async function deleteCleanEvent(id) {
+  if (!confirm("Remove this cleaning event? This week's occurrences stay.")) return;
+  await api(`/api/admin/cleaning`, { method: "POST", body: { action: "delete", event_id: id } });
+  toast("Removed"); go("cleaning");
+}
+async function saveCleanOccurrence(iid, dateId, staffId, multi) {
+  const staff_ids = multi ? _multiVals(staffId) : (val(staffId) ? [val(staffId)] : []);
+  await api(`/api/admin/cleaning/occurrence`, { method: "POST",
+    body: { instance_id: iid, date: val(dateId), staff_ids } });
+  toast("Updated for this week ✅"); go("cleaning");
 }
 
 /* -------------------------------------------------------- REMINDERS UI */

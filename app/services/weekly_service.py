@@ -45,6 +45,57 @@ def _doer_mention(inst: dict) -> str:
                     inst.get("Doer Telegram User ID"))
 
 
+def _assignee_tg_ids(inst: dict) -> list[str]:
+    """All Telegram ids that may act on this occurrence (several cleaners can be
+    tagged). Falls back to the single Doer."""
+    raw = str(inst.get("Assignee Telegram IDs") or "")
+    ids = [x.strip() for x in raw.split(",") if x.strip()]
+    if not ids and str(inst.get("Doer Telegram User ID") or ""):
+        ids = [str(inst.get("Doer Telegram User ID"))]
+    return ids
+
+
+def _assignees_mention(inst: dict) -> str:
+    ids = _assignee_tg_ids(inst)
+    if not ids:
+        return _doer_mention(inst)
+    out = []
+    for tg in ids:
+        s = staff_repo.get_by_telegram_id(tg)
+        name = str((s or {}).get("Staff Name") or "")
+        uname = str((s or {}).get("Telegram Username") or "").lstrip("@")
+        out.append(f"@{uname}" if uname
+                   else f'<a href="tg://user?id={tg}">{_html.escape(name or "staff")}</a>')
+    return ", ".join(out)
+
+
+def _cleaning_card(inst: dict, header: str | None = None) -> str:
+    """Group card for a general-cleaning occurrence (completed- or verified-sheet).
+    Single photo completes it; several cleaners may be tagged and any can submit."""
+    status = str(inst.get("Status"))
+    title = messages.esc(inst.get("Title"))
+    when = _time12(inst.get("Time"))
+    who = _assignees_mention(inst)
+    is_verify = str(inst.get("Cleaning Role")) == "verified"
+    if status == repo.ST_PENDING:
+        if is_verify:
+            head = header or "🔎 <b>GENERAL CLEANING — verify the sheet</b>"
+            return (f"{head}\n\n<b>{title}</b>\n⏰ {messages.esc(when)}\n👤 {who}\n\n"
+                    f"📸 {who}, check the cleaning was actually done, then reply to this "
+                    f"message with a photo of the <b>verified</b> general cleaning sheet.")
+        head = header or "🧹 <b>GENERAL CLEANING — completed sheet</b>"
+        return (f"{head}\n\n<b>{title}</b>\n⏰ {messages.esc(when)}\n👤 {who}\n\n"
+                f"📸 {who} — reply to this message with a photo of the <b>completed</b> "
+                f"general cleaning sheet.")
+    if status == repo.ST_VERIFIED:
+        return (f"✅ <b>General cleaning — {title}</b>\n"
+                f"👤 Submitted by: {messages.esc(inst.get('Doer Name'))}")
+    if status == repo.ST_MISSING:
+        return (f"🔴 <b>General cleaning MISSING — {title}</b>\n"
+                f"Cutoff passed — not submitted.")
+    return f"<b>{title}</b>"
+
+
 def _requires_verify(inst: dict) -> bool:
     """Whether this instance is two-step (doer → a different person verifies).
     Single-step (one photo = done) is the default.
@@ -140,6 +191,129 @@ def _occurrence_for(d_def: dict, ref: date) -> date | None:
     return _this_week_occurrence(str(d_def.get("Weekday") or ""), ref)
 
 
+def _week_dates(ref: date) -> tuple[date, set]:
+    monday = ref - timedelta(days=ref.weekday())
+    return monday, {(monday + timedelta(days=i)).isoformat() for i in range(7)}
+
+
+def ensure_cleaning_instances(ref: date) -> None:
+    """Generate this week's General Cleaning occurrences from the official cleaning
+    schedule: a 'completed sheet' occurrence (the cleaners, on the clean weekday)
+    and a 'verified sheet' occurrence (the verifier, the next day). Skips creating
+    one whose window already closed. Idempotent per (event, role, week)."""
+    from app.repositories import cleaning_schedule_repo as cs
+    now = clock.now()
+    monday, week_dates = _week_dates(ref)
+    WD = constants.WEEKDAYS
+
+    def _staff_tg(ids):
+        out = []
+        for sid in ids:
+            s = staff_repo.get_by_staff_id(sid)
+            if s and s.get("Telegram User ID"):
+                out.append((s, str(s.get("Telegram User ID"))))
+        return out
+
+    for ev in cs.active_events():
+        eid = str(ev["Event ID"])
+        label = str(ev.get("Label") or "General cleaning")
+        clean_wd = str(ev.get("Clean Weekday") or "").upper()
+        if clean_wd not in WD:
+            continue
+        clean_date = monday + timedelta(days=WD.index(clean_wd))
+        verify_date = clean_date + timedelta(days=1)
+        all_dates = week_dates | {verify_date.isoformat()}
+
+        # Completed-sheet occurrence (the cleaners).
+        if not repo.cleaning_instance_for(eid, "completed", all_dates):
+            cleaners = _staff_tg(cs.cleaner_ids(ev))
+            cutoff_iso = _cutoff_at(clean_date, str(ev.get("Clean Time") or ""),
+                                    str(ev.get("Clean Cutoff") or ""))
+            cut = clock.from_iso(cutoff_iso)
+            if not (cut and cut < now):
+                primary = cleaners[0][0] if cleaners else None
+                repo.add_instance(
+                    weekly_id="", title=f"{label} — completed sheet",
+                    date_iso=clean_date.isoformat(), weekday=clean_wd, doer=primary,
+                    time=str(ev.get("Clean Time") or ""), cutoff_at=cutoff_iso,
+                    assignee_tg_ids=[tg for _s, tg in cleaners],
+                    reminder_times=str(ev.get("Clean Reminder Times") or ""),
+                    cleaning_event_id=eid, cleaning_role="completed")
+
+        # Verified-sheet occurrence (one verifier, the next day).
+        if not repo.cleaning_instance_for(eid, "verified", all_dates):
+            vfy = _staff_tg([str(ev.get("Verifier Staff ID") or "")] if ev.get("Verifier Staff ID") else [])
+            cutoff_iso = _cutoff_at(verify_date, str(ev.get("Verify Time") or ""),
+                                    str(ev.get("Verify Cutoff") or ""))
+            cut = clock.from_iso(cutoff_iso)
+            if not (cut and cut < now):
+                primary = vfy[0][0] if vfy else None
+                repo.add_instance(
+                    weekly_id="", title=f"{label} — verified sheet",
+                    date_iso=verify_date.isoformat(),
+                    weekday=verify_date.strftime("%a").upper(), doer=primary,
+                    time=str(ev.get("Verify Time") or ""), cutoff_at=cutoff_iso,
+                    assignee_tg_ids=[tg for _s, tg in vfy],
+                    reminder_times=str(ev.get("Verify Reminder Times") or ""),
+                    cleaning_event_id=eid, cleaning_role="verified")
+
+
+async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None,
+                                  staff_ids: list | None = None) -> None:
+    """Per-week override for a cleaning occurrence: change its date and/or the
+    assigned staff. Moving the COMPLETED occurrence also moves its linked VERIFIED
+    occurrence to the next day. Cutoffs shift with the date; a posted-but-pending
+    card is refreshed."""
+    inst = repo.get_instance(instance_id)
+    if not inst:
+        return
+    changes: dict = {}
+    if staff_ids is not None:
+        staffs = [staff_repo.get_by_staff_id(s) for s in staff_ids]
+        staffs = [s for s in staffs if s]
+        tg = [str(s.get("Telegram User ID")) for s in staffs if s.get("Telegram User ID")]
+        primary = staffs[0] if staffs else None
+        changes.update({
+            "Assignee Telegram IDs": ",".join(tg),
+            "Doer Staff ID": str((primary or {}).get("Staff ID", "")),
+            "Doer Name": str((primary or {}).get("Staff Name", "")),
+            "Doer Telegram User ID": str((primary or {}).get("Telegram User ID", "")),
+        })
+    if new_date is not None:
+        try:
+            old_date = clock.parse_date(str(inst.get("Date")))
+            delta = (new_date - old_date).days
+        except Exception:
+            delta = 0
+        changes["Date"] = new_date.isoformat()
+        changes["Weekday"] = new_date.strftime("%a").upper()
+        old_cut = clock.from_iso(str(inst.get("Cutoff At") or ""))
+        if old_cut and delta:
+            changes["Cutoff At"] = clock.iso(old_cut + timedelta(days=delta))
+        # Moving the completed step drags the verified step to the next day.
+        if str(inst.get("Cleaning Role")) == "completed":
+            eid = str(inst.get("Cleaning Event ID"))
+            for r in repo.all_instances():
+                if (str(r.get("Cleaning Event ID")) == eid
+                        and str(r.get("Cleaning Role")) == "verified"
+                        and str(r.get("Status")) == repo.ST_PENDING):
+                    vnew = new_date + timedelta(days=1)
+                    vchanges = {"Date": vnew.isoformat(),
+                                "Weekday": vnew.strftime("%a").upper()}
+                    try:
+                        vdelta = (vnew - clock.parse_date(str(r.get("Date")))).days
+                        vcut = clock.from_iso(str(r.get("Cutoff At") or ""))
+                        if vcut and vdelta:
+                            vchanges["Cutoff At"] = clock.iso(vcut + timedelta(days=vdelta))
+                    except Exception:
+                        pass
+                    repo.update_instance(str(r["Instance ID"]), vchanges)
+                    break
+    repo.update_instance(instance_id, changes)
+    if str(inst.get("Group Message ID")) and str(inst.get("Status")) == repo.ST_PENDING:
+        await _refresh_card(instance_id)
+
+
 def ensure_instances(ref: date) -> None:
     """Make sure this week's occurrence row exists for every active weekly task,
     so the admin can override its doer any time during the week before it posts."""
@@ -218,6 +392,8 @@ async def apply_cleaning_day(ref: date, new_date: date) -> dict:
 
 # ------------------------------------------------------------------- card
 def card(inst: dict, header: str | None = None) -> str:
+    if str(inst.get("Cleaning Role")):
+        return _cleaning_card(inst, header)
     status = str(inst.get("Status"))
     title = messages.esc(inst.get("Title"))
     when = _time12(inst.get("Time"))
@@ -306,8 +482,11 @@ def reminders_due(now: datetime) -> list[dict]:
             continue  # not posted yet
         if _suppressed(inst):
             continue  # Shift B half-day — no weekly reminders
-        d = defs.get(str(inst.get("Weekly ID")), {})
-        times = [t.strip() for t in str(d.get("Reminder Times") or "").split(",") if t.strip()]
+        # Cleaning occurrences carry their own reminder times on the instance;
+        # classic weekly tasks read them from their definition.
+        raw_times = str(inst.get("Reminder Times") or "") \
+            or str(defs.get(str(inst.get("Weekly ID")), {}).get("Reminder Times") or "")
+        times = [t.strip() for t in raw_times.split(",") if t.strip()]
         iid = str(inst.get("Instance ID"))
         for t in times:
             try:
@@ -378,7 +557,7 @@ def pending_for_staff(tg_id: int | str) -> list[dict]:
         if not str(inst.get("Group Message ID")):
             continue
         status = str(inst.get("Status"))
-        if status == repo.ST_PENDING and str(inst.get("Doer Telegram User ID")) == tg:
+        if status == repo.ST_PENDING and tg in _assignee_tg_ids(inst):
             out.append(inst)
         elif status == repo.ST_DOER_DONE and str(inst.get("Doer Telegram User ID")) != tg:
             out.append(inst)
@@ -411,8 +590,10 @@ async def attach_photo(instance_id: str, by_tg_id: int, file_id: str) -> tuple[b
     status = str(inst.get("Status"))
 
     if status == repo.ST_PENDING:
-        # Only the assigned doer (or admin) provides the completion photo.
-        if not is_admin and str(inst.get("Doer Telegram User ID")) != str(by_tg_id):
+        # Any tagged assignee (or admin) can provide the completion photo. For a
+        # classic single-doer task this is just the doer; for general cleaning it's
+        # any of the cleaners.
+        if not is_admin and str(by_tg_id) not in _assignee_tg_ids(inst):
             return False, ""
         if _requires_verify(inst):
             # Two-step: doer done, now awaits a different person's verification.
@@ -436,12 +617,16 @@ async def attach_photo(instance_id: str, by_tg_id: int, file_id: str) -> tuple[b
                 log.exception("verify-needed notice failed for %s", instance_id)
             return True, ("📸 Step 1 done — logged as completed. Now a <b>different</b> staffer "
                           "(or the OIC) must verify it with a photo of their checks.")
-        # Single-step: one photo completes it outright.
-        repo.update_instance(instance_id, {
-            "Doer Photo File ID": file_id,
-            "Doer Submitted At": clock.iso(clock.now()),
-            "Status": repo.ST_VERIFIED,
-        })
+        # Single-step: one photo completes it outright. Record WHO actually
+        # submitted (for multi-cleaner tasks it may not be the primary doer).
+        done = {"Doer Photo File ID": file_id,
+                "Doer Submitted At": clock.iso(clock.now()),
+                "Status": repo.ST_VERIFIED}
+        if sender and str(by_tg_id) != str(inst.get("Doer Telegram User ID") or ""):
+            done.update({"Doer Staff ID": str(sender.get("Staff ID", "")),
+                         "Doer Name": sender_name,
+                         "Doer Telegram User ID": str(by_tg_id)})
+        repo.update_instance(instance_id, done)
         await _refresh_card(instance_id)
         return True, "✅ Done — logged as completed. Thank you!"
 

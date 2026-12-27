@@ -1,0 +1,77 @@
+"""General Cleaning subsystem: recurring clean→verify schedule generates weekly
+occurrences with the right dates/assignees, multi-cleaner tagging + submission,
+and per-week date/staff overrides (verify follows the clean day)."""
+from datetime import date
+
+import pytest
+
+from app.services import weekly_service as ws
+
+
+def _staff(sid, tg, name, uname=""):
+    return {"Staff ID": sid, "Telegram User ID": tg, "Staff Name": name,
+            "Telegram Username": uname}
+
+
+def test_ensure_cleaning_generates_completed_and_verified(monkeypatch):
+    from app.repositories import cleaning_schedule_repo as cs
+    ev = {"Event ID": "E1", "Label": "Thursday cleaning", "Clean Weekday": "THU",
+          "Clean Time": "14:00", "Clean Reminder Times": "14:30", "Clean Cutoff": "16:00",
+          "Cleaner Staff IDs": "S1,S2", "Verify Weekday": "FRI", "Verify Time": "14:00",
+          "Verify Reminder Times": "14:30", "Verify Cutoff": "16:00", "Verifier Staff ID": "S3"}
+    monkeypatch.setattr(cs, "active_events", lambda: [ev])
+    monkeypatch.setattr(cs, "cleaner_ids", lambda e: ["S1", "S2"])
+    staff = {"S1": _staff("S1", 101, "Carol"), "S2": _staff("S2", 102, "Angel"),
+             "S3": _staff("S3", 103, "Allyssa")}
+    monkeypatch.setattr(ws.staff_repo, "get_by_staff_id", lambda s: staff.get(s))
+    monkeypatch.setattr(ws.repo, "cleaning_instance_for", lambda eid, role, dates: None)
+    created = []
+    monkeypatch.setattr(ws.repo, "add_instance", lambda **kw: created.append(kw))
+    monkeypatch.setattr(ws.clock, "now", lambda: ws.clock.from_iso("2026-12-21T06:00:00+08:00"))
+
+    ws.ensure_cleaning_instances(date(2026, 12, 21))  # Monday; Thu=24, Fri=25
+    roles = {c["cleaning_role"]: c for c in created}
+    assert set(roles) == {"completed", "verified"}
+    assert roles["completed"]["date_iso"] == "2026-12-24"
+    assert roles["completed"]["assignee_tg_ids"] == ["101", "102"]   # both cleaners tagged
+    assert roles["verified"]["date_iso"] == "2026-12-25"             # next day
+    assert roles["verified"]["assignee_tg_ids"] == ["103"]           # the verifier
+
+
+def test_cleaning_card_tags_all_cleaners(monkeypatch):
+    inst = {"Cleaning Role": "completed", "Status": ws.repo.ST_PENDING,
+            "Title": "Thursday cleaning — completed sheet", "Time": "14:00",
+            "Assignee Telegram IDs": "101,102", "Doer Telegram User ID": "101"}
+    lookup = {"101": {"Staff Name": "Carol", "Telegram Username": "carol_u"},
+              "102": {"Staff Name": "Angel", "Telegram Username": ""}}
+    monkeypatch.setattr(ws.staff_repo, "get_by_telegram_id", lambda tg: lookup.get(str(tg)))
+    c = ws.card(inst)
+    assert "@carol_u" in c and "Angel" in c and "completed" in c.lower()
+
+
+def test_pending_for_staff_accepts_any_cleaner(monkeypatch):
+    inst = {"Instance ID": "I1", "Group Message ID": "5", "Status": ws.repo.ST_PENDING,
+            "Assignee Telegram IDs": "101,102", "Doer Telegram User ID": "101"}
+    monkeypatch.setattr(ws.repo, "open_instances", lambda: [inst])
+    assert ws.pending_for_staff(102)      # the non-primary cleaner can still submit
+    assert ws.pending_for_staff(999) == []  # an unrelated staffer cannot
+
+
+@pytest.mark.asyncio
+async def test_override_moves_clean_and_verify(monkeypatch):
+    comp = {"Instance ID": "C1", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+            "Date": "2026-12-24", "Cutoff At": "2026-12-24T16:00:00+08:00",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    ver = {"Instance ID": "V1", "Cleaning Event ID": "E1", "Cleaning Role": "verified",
+           "Date": "2026-12-25", "Cutoff At": "2026-12-25T16:00:00+08:00",
+           "Status": ws.repo.ST_PENDING}
+    insts = {"C1": comp, "V1": ver}
+    monkeypatch.setattr(ws.repo, "get_instance", lambda iid: insts.get(iid))
+    monkeypatch.setattr(ws.repo, "all_instances", lambda: [comp, ver])
+    updates = {}
+    monkeypatch.setattr(ws.repo, "update_instance",
+                        lambda iid, ch: updates.setdefault(iid, {}).update(ch))
+
+    await ws.set_cleaning_occurrence("C1", new_date=date(2026, 12, 23))  # Thu -> Wed
+    assert updates["C1"]["Date"] == "2026-12-23"
+    assert updates["V1"]["Date"] == "2026-12-24"   # verify follows the clean day +1
