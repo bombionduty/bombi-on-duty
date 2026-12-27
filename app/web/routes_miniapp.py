@@ -450,7 +450,7 @@ async def admin_schedule_set(payload: dict, caller: Caller = Depends(current_cal
 async def admin_official_schedule(caller: Caller = Depends(current_caller)):
     """The permanent weekday template (MON..SUN) that's followed automatically
     every week unless a specific date is overridden."""
-    _schedule_editor(caller)  # admin or Store OIC
+    _admin(caller)  # admin only — the OIC changes specific dates, never the template
     official = schedule_repo.get_official()
     rows = []
     for wd in constants.WEEKDAYS:
@@ -471,7 +471,7 @@ async def admin_official_schedule(caller: Caller = Depends(current_caller)):
 async def admin_official_schedule_set(payload: dict, caller: Caller = Depends(current_caller)):
     """Save one weekday of the official template. Does NOT touch any dated row —
     future weeks follow it automatically; existing per-date overrides stand."""
-    _schedule_editor(caller)  # admin or Store OIC
+    _admin(caller)  # admin only — the OIC must not change the standing template
     weekday = str(payload.get("weekday") or "").upper()
     if weekday not in constants.WEEKDAYS:
         raise HTTPException(400, "Invalid weekday.")

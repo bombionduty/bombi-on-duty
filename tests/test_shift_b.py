@@ -95,6 +95,18 @@ def test_weekly_suppressed_on_shift_b(monkeypatch):
     assert weekly_service._suppressed("2026-11-16") is False
 
 
+def test_weekly_suppressed_on_closed_day(monkeypatch):
+    # A CLOSED day gets NO weekly checklist (general cleaning etc.), even on a
+    # normal (non-Shift-B) day.
+    from app import constants
+    monkeypatch.setattr(schedule_repo, "is_shift_b", lambda d: False)
+    monkeypatch.setattr(schedule_repo, "resolve",
+                        lambda d: {"status": constants.DAY_CLOSED})
+    assert weekly_service._suppressed("2026-11-16") is True
+    monkeypatch.setattr(schedule_repo, "resolve", lambda d: {"status": "OPEN"})
+    assert weekly_service._suppressed("2026-11-16") is False
+
+
 # --------------------------------------------------------------- feed
 def _shift_b_eff():
     return {

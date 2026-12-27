@@ -181,35 +181,40 @@ const PAGE_FN = {
 
   /* ----------------------------------------------------------- SCHEDULE */
   async schedule(app) {
-    const [data, official] = await Promise.all([
-      api(`/api/admin/schedule`), api(`/api/admin/official-schedule`),
-    ]);
+    // The official weekly template is ADMIN-ONLY — the OIC must only change
+    // specific dates, never the standing template (so her edits actually move the
+    // day, not every future week). Skip fetching it for a non-admin.
+    const data = await api(`/api/admin/schedule`);
+    const official = ME.is_admin ? await api(`/api/admin/official-schedule`) : { rows: [] };
     const staff = (await api(`/api/admin/staff`)).staff.filter(s => isTrue(s.Active));
     const opts = (sel) => staff.map(s =>
       `<option value="${esc(s["Staff ID"])}" ${sel===s["Staff ID"]?"selected":""}>${esc(s["Staff Name"])}</option>`).join("");
     const WD = { MON:"Monday", TUE:"Tuesday", WED:"Wednesday", THU:"Thursday",
                  FRI:"Friday", SAT:"Saturday", SUN:"Sunday" };
 
-    // ---- Official weekly template (followed automatically every week) ----
-    let h = `<h1>Schedule</h1>
-      <div class="card" style="background:#f4f8ff">
+    let h = `<h1>Schedule</h1>`;
+    // ---- Official weekly template (followed automatically every week) — ADMIN ONLY ----
+    if (ME.is_admin) {
+      h += `<div class="card" style="background:#f4f8ff">
         <h2>⭐ Official weekly schedule</h2>
         <p class="sub">Set this once. Every week follows it automatically — no need to
           re-apply. Editing a specific date below never changes this template.</p>
       </div>`;
-    official.rows.forEach(r => {
-      h += `<div class="card"><strong>${esc(WD[r.weekday]||r.weekday)}</strong>
-        <label>Opener</label><select id="oop_${r.weekday}"><option value="">—</option>${opts(r.opener_staff_id)}</select>
-        <label>Closer</label><select id="ocl_${r.weekday}"><option value="">—</option>${opts(r.closer_staff_id)}</select>
-        <label>Closing peak support (optional)</label><select id="opk_${r.weekday}"><option value="">— none —</option>${opts(r.closing_peak_staff_id)}</select>
-        <button class="ghost" onclick="saveOfficial('${r.weekday}')">💾 Save ${esc(WD[r.weekday]||r.weekday)}</button></div>`;
-    });
+      official.rows.forEach(r => {
+        h += `<div class="card"><strong>${esc(WD[r.weekday]||r.weekday)}</strong>
+          <label>Opener</label><select id="oop_${r.weekday}"><option value="">—</option>${opts(r.opener_staff_id)}</select>
+          <label>Closer</label><select id="ocl_${r.weekday}"><option value="">—</option>${opts(r.closer_staff_id)}</select>
+          <label>Closing peak support (optional)</label><select id="opk_${r.weekday}"><option value="">— none —</option>${opts(r.closing_peak_staff_id)}</select>
+          <button class="ghost" onclick="saveOfficial('${r.weekday}')">💾 Save ${esc(WD[r.weekday]||r.weekday)}</button></div>`;
+      });
+    }
 
     // ---- Per-date overrides (shows the effective person for each day) ----
     h += `<div class="card" style="background:#fff7f0">
-        <h2>📅 This week</h2>
-        <p class="sub">Each day follows the official schedule unless you override it here
-          (e.g. a no-show or swap). “(official)” means it's coming from the template.</p>
+        <h2>📅 ${ME.is_admin ? "This week" : "Edit a specific day"}</h2>
+        <p class="sub">${ME.is_admin
+          ? "Each day follows the official schedule unless you override it here (e.g. a no-show or swap). “(official)” means it's coming from the template."
+          : "Change the staff for a specific date only. This never changes the standing weekly schedule."}</p>
       </div>`;
     const tag = (src) => src === "official"
       ? ` <span class="sub" style="color:#c97a00">(official)</span>`

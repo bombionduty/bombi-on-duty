@@ -86,9 +86,10 @@ def _suppressed(inst) -> bool:
     """Whether this instance must NOT fire today. Accepts an instance dict (so it
     can check the admin's per-day Feed on/off switch) or a bare date string.
 
-    Suppressed when the day is an optional half-day (Shift B — the General
-    Cleaning / weekly checklists aren't scheduled), or the admin turned this exact
-    checklist OFF for the day from the Feed."""
+    Suppressed when the shop is CLOSED that day (no notifications at all), when
+    the day is an optional half-day (Shift B — the General Cleaning / weekly
+    checklists aren't scheduled), or the admin turned this exact checklist OFF for
+    the day from the Feed."""
     from app.repositories import schedule_repo, skip_repo
     date_iso = inst.get("Date") if isinstance(inst, dict) else inst
     try:
@@ -97,6 +98,11 @@ def _suppressed(inst) -> bool:
         return False
     try:
         if schedule_repo.is_shift_b(d):
+            return True
+    except Exception:
+        pass
+    try:
+        if str(schedule_repo.resolve(d).get("status")) == constants.DAY_CLOSED:
             return True
     except Exception:
         pass
