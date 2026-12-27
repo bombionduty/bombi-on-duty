@@ -94,16 +94,17 @@ def seed_defaults() -> int:
     created (0 if the schedule already has events)."""
     if all_events():
         return 0
-    add_event(label="Thursday cleaning",
+    # Opening cleaning: done at opening, completed sheet in by early afternoon.
+    add_event(label="General Cleaning (Opening)",
               clean_weekday="THU", clean_time="14:00",
               clean_reminder_times="14:30", clean_cutoff="16:00",
               cleaner_staff_ids=[],
               verify_weekday="FRI", verify_time="14:00",
               verify_reminder_times="14:30", verify_cutoff="16:00",
               verifier_staff_id="")
-    # Saturday cleaning runs 11 PM–1 AM: the card posts at 23:00 and the completed
+    # Closing cleaning runs 11 PM–1 AM: the card posts at 23:00 and the completed
     # sheet is due by ~01:30 (cutoff rolls past midnight automatically).
-    add_event(label="Saturday cleaning",
+    add_event(label="General Cleaning (Closing)",
               clean_weekday="SAT", clean_time="23:00",
               clean_reminder_times="00:30", clean_cutoff="01:30",
               cleaner_staff_ids=[],
@@ -111,3 +112,22 @@ def seed_defaults() -> int:
               verify_reminder_times="14:30", verify_cutoff="16:00",
               verifier_staff_id="")
     return 2
+
+
+# Rename the original seeded labels (named after their default day) to day-neutral
+# names, since the actual cleaning day can change week to week.
+_LABEL_MIGRATION = {
+    "Thursday cleaning": "General Cleaning (Opening)",
+    "Saturday cleaning": "General Cleaning (Closing)",
+}
+
+
+def migrate_default_labels() -> int:
+    """One-time rename of the old day-named default events. Returns count renamed."""
+    n = 0
+    for e in all_events():
+        old = str(e.get("Label") or "")
+        if old in _LABEL_MIGRATION:
+            update_event(str(e.get("Event ID")), label=_LABEL_MIGRATION[old])
+            n += 1
+    return n

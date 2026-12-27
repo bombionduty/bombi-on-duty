@@ -62,6 +62,23 @@ def test_dedupe_collapses_duplicate_occurrences(monkeypatch):
     assert set(deleted) == {"I-b1", "I-b2"}            # duplicates removed
 
 
+def test_migrate_default_labels(monkeypatch):
+    """Old day-named default events are renamed day-neutral."""
+    from app.repositories import cleaning_schedule_repo as cs
+    events = [{"Event ID": "E1", "Label": "Thursday cleaning"},
+              {"Event ID": "E2", "Label": "Saturday cleaning"},
+              {"Event ID": "E3", "Label": "Custom deep clean"}]
+    monkeypatch.setattr(cs, "all_events", lambda: events)
+    renamed = {}
+    monkeypatch.setattr(cs, "update_event",
+                        lambda eid, **kw: renamed.setdefault(eid, kw) or True)
+    n = cs.migrate_default_labels()
+    assert n == 2
+    assert renamed["E1"]["label"] == "General Cleaning (Opening)"
+    assert renamed["E2"]["label"] == "General Cleaning (Closing)"
+    assert "E3" not in renamed   # custom labels untouched
+
+
 def test_cleaning_card_tags_all_cleaners(monkeypatch):
     inst = {"Cleaning Role": "completed", "Status": ws.repo.ST_PENDING,
             "Title": "Thursday cleaning — completed sheet", "Time": "14:00",

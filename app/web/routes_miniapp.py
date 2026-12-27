@@ -780,6 +780,7 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
     from datetime import date, timedelta
     from app.repositories import cleaning_schedule_repo as cs
     cs.seed_defaults()  # one-time: create the two standard events if none exist
+    cs.migrate_default_labels()  # rename the old day-named defaults, day-neutral
     events = []
     for e in cs.active_events():
         events.append({
@@ -793,21 +794,11 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
             "verify_cutoff": e.get("Verify Cutoff"),
             "verifier_staff_id": str(e.get("Verifier Staff ID") or ""),
         })
-    # Generate and show this week plus the next 2 weeks, so holiday dates (and the
-    # next cleaning) can be set ahead of time. Future occurrences don't post until
-    # their start time arrives (due_to_post is window-gated).
+    event_labels = {str(e["event_id"]): str(e.get("label") or "") for e in events}
+
     from app.services import weekly_service
     today = clock.today()
     monday = today - timedelta(days=today.weekday())
-    N_WEEKS = 3
-    for w in range(N_WEEKS):
-        try:
-            weekly_service.ensure_cleaning_instances(monday + timedelta(days=7 * w))
-        except Exception:
-            pass
-    this_monday_iso = monday.isoformat()
-    next_monday_iso = (monday + timedelta(days=7)).isoformat()
-    week_window = {(monday + timedelta(days=7 * w)).isoformat() for w in range(N_WEEKS)}
 
     def _week_of(r):
         wk = str(r.get("Cleaning Week") or "")
@@ -819,14 +810,58 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
         except Exception:
             return ""
 
-    event_labels = {str(e["event_id"]): str(e.get("label") or "") for e in events}
-    occ = []
-    for r in weekly_repo.all_instances():
-        if not str(r.get("Cleaning Event ID")):
-            continue
-        wk = _week_of(r)
-        if wk not in week_window:
-            continue
+    def _set_date(parts):
+        """Clean date of a set (the completed occurrence's date, else the earliest)."""
+        best = None
+        for p in parts.values():
+            try:
+                d = date.fromisoformat(str(p.get("Date")))
+            except Exception:
+                continue
+            if best is None or d < best:
+                best = d
+        return best
+
+    def _upcoming_sets():
+        """Cleaning sets grouped by (week, event); kept if any part is today or
+        later. Returns the 2 soonest, by clean date."""
+        groups: dict = {}
+        for r in weekly_repo.all_instances():
+            eid = str(r.get("Cleaning Event ID") or "")
+            if not eid:
+                continue
+            key = (_week_of(r), eid)
+            groups.setdefault(key, {})[str(r.get("Cleaning Role"))] = r
+        upcoming = []
+        for (wk, eid), parts in groups.items():
+            latest = None
+            for p in parts.values():
+                try:
+                    d = date.fromisoformat(str(p.get("Date")))
+                except Exception:
+                    continue
+                if latest is None or d > latest:
+                    latest = d
+            if latest is not None and latest >= today:
+                upcoming.append(((wk, eid), parts))
+        upcoming.sort(key=lambda kp: (_set_date(kp[1]) or date.max,
+                                      str(kp[0][0]), str(kp[0][1])))
+        return upcoming[:2]
+
+    # Generate forward until the next 2 cleaning sets exist (cap the look-ahead).
+    try:
+        weekly_service.ensure_cleaning_instances(monday)
+    except Exception:
+        pass
+    w = 1
+    while len(_upcoming_sets()) < 2 and w <= 6:
+        try:
+            weekly_service.ensure_cleaning_instances(monday + timedelta(days=7 * w))
+        except Exception:
+            pass
+        w += 1
+
+    def _occ(r, wk):
         sids = [x.strip() for x in str(r.get("Assignee Staff IDs") or "").split(",") if x.strip()]
         if not sids:  # legacy rows stored only Telegram ids
             for tg in [x.strip() for x in str(r.get("Assignee Telegram IDs") or "").split(",") if x.strip()]:
@@ -839,7 +874,7 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
             if s:
                 names.append(str(s.get("Staff Name") or ""))
         cut_dt = clock.from_iso(str(r.get("Cutoff At") or ""))
-        occ.append({
+        return {
             "instance_id": r.get("Instance ID"), "role": r.get("Cleaning Role"),
             "event_id": str(r.get("Cleaning Event ID") or ""),
             "event_label": event_labels.get(str(r.get("Cleaning Event ID") or ""), ""),
@@ -849,12 +884,14 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
             "time": str(r.get("Time") or ""),
             "cutoff_time": cut_dt.strftime("%H:%M") if cut_dt else "",
             "cleaning_week": wk,
-            "week": "this" if wk == this_monday_iso else "upcoming",
-        })
-    # Order by week, then event, then completed-before-verified so each set shows
-    # the completed sheet with its verified sheet right below it.
-    occ.sort(key=lambda x: (str(x["cleaning_week"]), str(x["event_id"]),
-                            0 if x["role"] == "completed" else 1))
+        }
+
+    occ = []
+    for (wk, _eid), parts in _upcoming_sets():
+        for role in ("completed", "verified"):  # completed first, verify below
+            r = parts.get(role)
+            if r:
+                occ.append(_occ(r, wk))
     return {"events": events, "instances": occ,
             "staff": staff_repo.active_staff(), "weekdays": list(constants.WEEKDAYS)}
 

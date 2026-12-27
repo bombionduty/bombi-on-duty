@@ -362,26 +362,17 @@ const PAGE_FN = {
         <button class="ghost" onclick="saveCleanOccurrence('${esc(o.instance_id)}','co_date_${i}','co_time_${i}','co_cut_${i}',${saveArgs})">💾 Save</button></div>`;
     };
     const insts = data.instances || [];
-    const thisWeek = insts.filter(o => (o.week || "this") === "this");
-    const upcoming = insts.filter(o => o.week === "upcoming");
 
-    h += `<div class="card" style="background:#fff7f0"><h2>📅 This week</h2>
-      <p class="sub">Change a date or the staff for a single occurrence (e.g. a holiday).
-        Moving a clean day moves its verify day too — or change just the verify date on its
-        own (e.g. the shop is closed, so someone verifies on the next open day).</p></div>`;
-    if (!thisWeek.length) {
-      h += `<div class="card"><p class="sub">Nothing generated for this week. Assign
-        cleaners/verifier in the schedule below and occurrences will appear here.</p></div>`;
+    h += `<div class="card" style="background:#fff7f0"><h2>📅 Next cleanings</h2>
+      <p class="sub">The next two general cleanings. Set each one's date, time and staff
+        — handy for holiday weeks. Moving a clean day moves its verify day too, or change
+        just the verify date on its own (e.g. the shop is closed, so someone verifies on
+        the next open day).</p></div>`;
+    if (!insts.length) {
+      h += `<div class="card"><p class="sub">No cleanings generated yet. Assign
+        cleaners/verifier in the schedule below and they'll appear here.</p></div>`;
     }
-    thisWeek.forEach((o, i) => { h += occCard(o, `tw${i}`); });
-
-    h += `<div class="card" style="background:#f4f8ff"><h2>🗓️ Upcoming</h2>
-      <p class="sub">The next cleanings. Set their date and staff ahead of time — handy for
-        holiday weeks.</p></div>`;
-    if (!upcoming.length) {
-      h += `<div class="card"><p class="sub">No upcoming cleanings generated yet.</p></div>`;
-    }
-    upcoming.forEach((o, i) => { h += occCard(o, `up${i}`); });
+    insts.forEach((o, i) => { h += occCard(o, `oc${i}`); });
 
     // ---- Official schedule ----
     h += `<div class="card" style="background:#eafaf0"><h2>⭐ Official cleaning schedule</h2></div>`;
