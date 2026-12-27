@@ -536,11 +536,27 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 f"👁 {messages.esc(ct)} evidence verified by "
                 f"<b>{messages.esc(reviewer_name)}</b> (Store OIC).")
             if not task.get("Admin Verified At"):
-                await notify.send_message(admin_id,
+                admin_text = (
                     f"👁 Store OIC <b>{messages.esc(reviewer_name)}</b> verified the "
                     f"{messages.esc(ct)} evidence ({messages.esc(assignee)}).\n\n"
-                    f"👇 Your <b>final sign-off</b> (tap Resend Evidence to see the photos):",
-                    reply_markup=keyboards.admin_review_buttons(review_id))
+                    f"👇 Your <b>final sign-off</b> (tap Resend Evidence to see the photos):")
+                # Edit the admin's EXISTING review card in place (no duplicate
+                # button message), so the admin only ever sees one card per task.
+                msg_id = str(task.get("Admin Review Msg ID") or "")
+                edited = False
+                if msg_id:
+                    try:
+                        await notify.edit_message(admin_id, int(msg_id), admin_text,
+                            reply_markup=keyboards.admin_review_buttons(review_id))
+                        edited = True
+                    except Exception:
+                        edited = False
+                if not edited:
+                    sent = await notify.send_message(admin_id, admin_text,
+                        reply_markup=keyboards.admin_review_buttons(review_id))
+                    if sent:
+                        task_repo.update(str(rv["Task ID"]),
+                                         {"Admin Review Msg ID": str(sent.message_id)})
             return await q.answer("Verified ✅ — sent to Admin")
 
         if action == "reup":

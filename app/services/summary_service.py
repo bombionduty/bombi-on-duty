@@ -287,9 +287,16 @@ async def notify_submission(task: dict, ev_status: str) -> None:
                    else "🧐 <b>Please review this submission</b>\n\n") + _review_brief(task) + flag
     await notify.send_message(admin_id, admin_intro)
     await evidence_delivery.send_evidence(date_iso, ct, to_chat_id=admin_id)
-    await notify.send_message(
+    sent = await notify.send_message(
         admin_id, "👇 Tap after checking the photos above:",
         reply_markup=keyboards.admin_review_buttons(rid))
+    # Remember the admin's ONE review card so later steps (OIC verified, sign-off)
+    # edit it in place instead of posting duplicate button messages.
+    if sent:
+        try:
+            task_repo.update(str(task["Task ID"]), {"Admin Review Msg ID": str(sent.message_id)})
+        except Exception:
+            pass
 
 
 async def send_admin_decision(task: dict) -> None:

@@ -43,6 +43,37 @@ async def test_submission_pushes_evidence_and_buttons_to_both(monkeypatch):
     assert 555 in ev_targets and 999 in ev_targets
 
 
+@pytest.mark.asyncio
+async def test_admin_review_card_message_id_is_stored(monkeypatch):
+    # The admin's single review card id is remembered so later steps edit it in
+    # place (no duplicate button messages the admin could tap twice).
+    class _Msg:
+        message_id = 4242
+
+    async def fake_send(chat, text, reply_markup=None, **kw):
+        return _Msg() if reply_markup is not None else None
+
+    async def fake_evidence(date_iso, ct=None, to_chat_id=None):
+        return 1
+
+    monkeypatch.setattr(ss.notify, "send_message", fake_send)
+    monkeypatch.setattr("app.services.evidence_delivery.send_evidence", fake_evidence)
+    monkeypatch.setattr(ss.reviews, "add", lambda tid, reason: {"Review ID": "RV1"})
+    monkeypatch.setattr(ss, "get_settings", lambda: _S())
+    monkeypatch.setattr(ss.staff_repo, "oversight_target", lambda tg: (555, "Angel", False))
+    monkeypatch.setattr("app.repositories.evidence_repo.for_task", lambda tid: [])
+    monkeypatch.setattr("app.repositories.task_repo.items_for", lambda tid: [])
+    updates = {}
+    monkeypatch.setattr("app.repositories.task_repo.update",
+                        lambda tid, ch: updates.setdefault(tid, {}).update(ch))
+
+    task = {"Task ID": "T1", "Date": "2026-11-18", "Checklist Type": "Closing Check",
+            "Assigned Staff Name": "Carol", "Assigned Telegram User ID": "200",
+            "Submitted At": "2026-11-18T23:00:00", "Checklist Result": "All Complete"}
+    await ss.notify_submission(task, "Complete")
+    assert updates.get("T1", {}).get("Admin Review Msg ID") == "4242"
+
+
 def test_admin_review_buttons_expose_decision_actions():
     from app.telegram import keyboards
     kb = keyboards.admin_review_buttons("RV1")
