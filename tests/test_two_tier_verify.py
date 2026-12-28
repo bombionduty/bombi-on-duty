@@ -135,6 +135,54 @@ async def test_reupload_message_names_date_and_flagged_item(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_clear_admin_card_removes_buttons_on_stored_card(monkeypatch):
+    # When the admin signs off from a DIFFERENT message (e.g. the small card that
+    # 'Resend Evidence' spawns), the official review card must still get its buttons
+    # cleared so none dangle after sign-off.
+    from app.telegram import handlers as h
+    edits = []
+
+    async def fake_edit(chat, mid, text, reply_markup=None):
+        edits.append((chat, mid, text, reply_markup))
+
+    monkeypatch.setattr(h.notify, "edit_message", fake_edit)
+
+    task = {"Admin Review Msg ID": "100"}
+    await h._clear_admin_card(task, 999, "✅ signed", except_msg_id=555)
+    assert edits == [(999, 100, "✅ signed", None)]  # stored card cleared, no buttons
+
+
+@pytest.mark.asyncio
+async def test_clear_admin_card_skips_when_tapped_card_is_the_stored_one(monkeypatch):
+    # If the admin tapped the official card itself, the main edit already handled it —
+    # don't edit it twice.
+    from app.telegram import handlers as h
+    edits = []
+
+    async def fake_edit(chat, mid, text, reply_markup=None):
+        edits.append(mid)
+
+    monkeypatch.setattr(h.notify, "edit_message", fake_edit)
+
+    task = {"Admin Review Msg ID": "100"}
+    await h._clear_admin_card(task, 999, "✅ signed", except_msg_id=100)
+    assert edits == []  # same message → no-op
+
+
+@pytest.mark.asyncio
+async def test_clear_admin_card_noop_without_stored_id(monkeypatch):
+    from app.telegram import handlers as h
+    called = []
+
+    async def fake_edit(chat, mid, text, reply_markup=None):
+        called.append(mid)
+
+    monkeypatch.setattr(h.notify, "edit_message", fake_edit)
+    await h._clear_admin_card({}, 999, "✅ signed", except_msg_id=555)
+    assert called == []
+
+
+@pytest.mark.asyncio
 async def test_single_tier_when_oic_is_admin(monkeypatch):
     sent = []
 

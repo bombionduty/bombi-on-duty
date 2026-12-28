@@ -463,6 +463,21 @@ async def _stamp_evidence(task: dict, chat_id, caption: str) -> None:
         log.debug("evidence caption edit failed (old/transient); continuing")
 
 
+async def _clear_admin_card(task: dict, chat_id, text: str, except_msg_id=None) -> None:
+    """Best-effort: stamp the admin's OFFICIAL review card (Admin Review Msg ID) with
+    the final text and drop its buttons. The admin may have signed off from a DIFFERENT
+    card — e.g. the small one spawned by 'Resend Evidence', or a duplicate handoff card —
+    so the one they tapped (except_msg_id) isn't always the stored card. Clearing the
+    stored card here stops stale buttons from lingering after sign-off."""
+    mid = str(task.get("Admin Review Msg ID") or "")
+    if not mid or (except_msg_id is not None and str(except_msg_id) == mid):
+        return
+    try:
+        await notify.edit_message(chat_id, int(mid), text, reply_markup=None)
+    except Exception:
+        log.debug("admin review card clear failed (old/transient); continuing")
+
+
 async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     data = q.data or ""
@@ -512,10 +527,24 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await evidence_delivery.send_evidence(
                 str(task.get("Date")), task.get("Checklist Type"), to_chat_id=uid)
             # …then put the review buttons right under it so she can act.
-            await notify.send_message(uid, "👇 After checking the photos above:",
-                                      reply_markup=keyboards.review_buttons(review_id))
-            # Let the admin know the OIC is reviewing (only when OIC != admin).
-            if not is_admin:
+            if is_admin:
+                # The admin's decision card must stay unique: resending the photos
+                # moves the ONE official card down under them instead of spawning a
+                # duplicate (which would otherwise dangle with live buttons after
+                # the admin signs off from a different copy).
+                old_mid = str(task.get("Admin Review Msg ID") or "")
+                sent = await notify.send_message(
+                    uid, "👇 After checking the photos above:",
+                    reply_markup=keyboards.admin_review_buttons(review_id))
+                if sent:
+                    task_repo.update(str(rv["Task ID"]),
+                                     {"Admin Review Msg ID": str(sent.message_id)})
+                    if old_mid and old_mid != str(sent.message_id):
+                        await notify.delete_message(uid, int(old_mid))
+            else:
+                await notify.send_message(uid, "👇 After checking the photos above:",
+                                          reply_markup=keyboards.review_buttons(review_id))
+                # Let the admin know the OIC is reviewing (only when OIC != admin).
                 await notify.send_message(admin_id,
                     f"👁 Store OIC <b>{reviewer_name}</b> is reviewing the "
                     f"{task.get('Checklist Type')} evidence "
@@ -534,6 +563,8 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     # Already recorded — repair the card AND stamp the album in case
                     # the first edit didn't land, then acknowledge.
                     await _safe_edit(q.message.chat_id, q.message.message_id, signed_text)
+                    await _clear_admin_card(task, q.message.chat_id, signed_text,
+                                            except_msg_id=q.message.message_id)
                     await _stamp_evidence(task, q.message.chat_id, signed_text)
                     return await q.answer("Already signed off ✅")
                 override = not task.get("OIC Verified At")
@@ -542,6 +573,10 @@ async def on_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     "Evidence Status": constants.EV_COMPLETE, "Review Required": False})
                 reviews.resolve(review_id, uid, "Admin Verified")
                 await _safe_edit(q.message.chat_id, q.message.message_id, signed_text)
+                # Also clear the OFFICIAL review card's buttons — the admin may have
+                # signed off from a different card (e.g. the one 'Resend Evidence' spawns).
+                await _clear_admin_card(task, q.message.chat_id, signed_text,
+                                        except_msg_id=q.message.message_id)
                 # Stamp the ✅ right onto the evidence album (what the admin asked for).
                 await _stamp_evidence(task, q.message.chat_id, signed_text)
                 await notify.send_message(group_chat,
