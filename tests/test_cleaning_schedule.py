@@ -79,6 +79,22 @@ def test_migrate_default_labels(monkeypatch):
     assert "E3" not in renamed   # custom labels untouched
 
 
+def test_is_cleaning_occurrence_hides_cleaning_rows_from_weekly():
+    """The Weekly tab filter recognises every kind of cleaning occurrence so none
+    of them clutter it (they live in the dedicated Cleaning tab)."""
+    from app.repositories import weekly_repo as wr
+    # Current event-linked rows.
+    assert wr.is_cleaning_occurrence({"Cleaning Role": "completed"})
+    assert wr.is_cleaning_occurrence({"Cleaning Event ID": "GCE1"})
+    # Legacy rows with neither column, identified by their title suffix.
+    assert wr.is_cleaning_occurrence({"Title": "Thursday cleaning — completed sheet"})
+    assert wr.is_cleaning_occurrence({"Title": "General Cleaning (Closing) — verified sheet"})
+    # A genuine weekly accountability task is NOT a cleaning occurrence.
+    assert not wr.is_cleaning_occurrence({"Title": "Photo of General Cleaning Sheet",
+                                          "Weekly ID": "W1"})
+    assert not wr.is_cleaning_occurrence({"Title": "Count the till"})
+
+
 def test_cleaning_card_tags_all_cleaners(monkeypatch):
     inst = {"Cleaning Role": "completed", "Status": ws.repo.ST_PENDING,
             "Title": "Thursday cleaning — completed sheet", "Time": "14:00",
@@ -157,6 +173,35 @@ async def test_move_pins_cleaning_week_on_legacy_row(monkeypatch):
     await ws.set_cleaning_occurrence("C1", new_date=date(2027, 1, 7))  # move Jan2 -> Jan7
     assert updates["C1"]["Date"] == "2027-01-07"
     assert updates["C1"]["Cleaning Week"] == "2026-12-28"  # pinned from OLD date (Jan 2)
+
+
+@pytest.mark.asyncio
+async def test_save_collapses_unposted_duplicate_so_edit_sticks(monkeypatch):
+    """Saving an occurrence deletes a stray UNPOSTED duplicate of the same slot, so
+    the admin's edit can't be reverted by the duplicate on the next reload. A posted
+    duplicate is left untouched."""
+    edited = {"Instance ID": "C1", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+              "Date": "2027-01-02", "Cleaning Week": "2026-12-28",
+              "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    dup = {"Instance ID": "C1-dup", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+           "Date": "2027-01-02", "Cleaning Week": "2026-12-28",
+           "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    posted = {"Instance ID": "C1-posted", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+              "Date": "2027-01-02", "Cleaning Week": "2026-12-28",
+              "Group Message ID": "555", "Status": ws.repo.ST_PENDING}
+    insts = {"C1": edited}
+    monkeypatch.setattr(ws.repo, "get_instance", lambda iid: insts.get(iid))
+    monkeypatch.setattr(ws.repo, "all_instances", lambda: [edited, dup, posted])
+    monkeypatch.setattr(ws.repo, "update_instance", lambda iid, ch: True)
+    monkeypatch.setattr(ws.staff_repo, "get_by_staff_id",
+                        lambda s: _staff(s, 200, "Carol"))
+    deleted = []
+    monkeypatch.setattr(ws.repo, "delete_instance", lambda iid: deleted.append(iid) or True)
+
+    await ws.set_cleaning_occurrence("C1", staff_ids=["S1"])
+    assert deleted == ["C1-dup"]        # unposted duplicate removed
+    assert "C1" not in deleted          # the edited row is kept
+    assert "C1-posted" not in deleted   # a live posted card is never deleted
 
 
 @pytest.mark.asyncio

@@ -199,6 +199,17 @@ def cleaning_instance_for(event_id: str, role: str, week: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def is_cleaning_occurrence(r: dict) -> bool:
+    """True if this weekly instance is a General Cleaning schedule occurrence —
+    managed in the dedicated Cleaning tab, so it must be hidden from the Weekly
+    tab. Catches current event-linked rows (Cleaning Role / Event ID set) and
+    legacy '— completed/verified sheet' rows made before those columns existed."""
+    if str(r.get("Cleaning Role") or "") or str(r.get("Cleaning Event ID") or ""):
+        return True
+    t = str(r.get("Title") or "").strip()
+    return t.endswith("— completed sheet") or t.endswith("— verified sheet")
+
+
 def backfill_cleaning_weeks() -> int:
     """Stamp a stable Cleaning Week (Monday of the current date) on any cleaning
     occurrence missing one — legacy rows created before the column existed. Without

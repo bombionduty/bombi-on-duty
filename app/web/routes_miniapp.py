@@ -672,6 +672,8 @@ async def admin_weekly(caller: Caller = Depends(current_caller)):
     for r in weekly_repo.all_instances():
         if str(r.get("Date")) not in week_dates:
             continue
+        if weekly_repo.is_cleaning_occurrence(r):  # lives in the Cleaning tab
+            continue
         insts.append({
             "instance_id": r.get("Instance ID"), "weekly_id": r.get("Weekly ID"),
             "title": r.get("Title"), "date": r.get("Date"), "weekday": r.get("Weekday"),

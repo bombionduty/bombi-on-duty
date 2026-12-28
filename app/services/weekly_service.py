@@ -400,6 +400,26 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
                     repo.update_instance(str(r["Instance ID"]), vchanges)
                     break
     repo.update_instance(instance_id, changes)
+    # Make this just-saved occurrence the single canonical row for its slot. A stray
+    # UNPOSTED duplicate (same event + role + cleaning week, left behind by an older
+    # generation) would otherwise survive the next dedupe pass and overwrite the
+    # card the admin sees — making the edit look like it reverted. Delete those
+    # here; never touch a row already posted to Telegram.
+    eid = str(inst.get("Cleaning Event ID") or "")
+    role = str(inst.get("Cleaning Role") or "")
+    if eid and role:
+        wk = str(changes.get("Cleaning Week") or inst.get("Cleaning Week") or "")
+        if not wk:
+            try:
+                d0 = clock.parse_date(str(changes.get("Date") or inst.get("Date")))
+                wk = (d0 - timedelta(days=d0.weekday())).isoformat()
+            except Exception:
+                wk = ""
+        if wk:
+            for r in repo.cleaning_instances_for_week(eid, role, wk):
+                rid = str(r.get("Instance ID") or "")
+                if rid and rid != str(instance_id) and not str(r.get("Group Message ID")):
+                    repo.delete_instance(rid)
     if str(inst.get("Group Message ID")) and str(inst.get("Status")) == repo.ST_PENDING:
         await _refresh_card(instance_id)
 
