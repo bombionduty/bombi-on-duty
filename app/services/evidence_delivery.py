@@ -81,18 +81,26 @@ async def send_evidence(date_iso: str, checklist_type=None, to_chat_id=None,
         await notify.send_message(target, "No evidence found for that selection.")
         return 0
 
+    # Telegram caps a media group at 10, so a checkpoint with >10 photos is sent
+    # as several albums. Without a marker the repeated checkpoint caption looks
+    # like the SAME submission arriving twice — so when it splits we tag the first
+    # photo of each album "(part k/n)" to show they're one submission in parts.
+    with_files = [e for e in evidence if e.get("Drive File ID")]
+    n_chunks = max(1, -(-len(with_files) // _TG_MEDIA_GROUP_LIMIT))  # ceil div
+
     media: list[InputMediaPhoto] = []
     sent = 0
-    for ev in evidence:
-        file_id = ev.get("Drive File ID")
-        if not file_id:
-            continue
+    for ev in with_files:
         try:
-            data = storage_service.read_bytes(file_id)
+            data = storage_service.read_bytes(ev["Drive File ID"])
         except Exception as e:
             log.warning("Drive download failed for %s: %s", ev.get("Evidence ID"), e)
             continue
-        media.append(InputMediaPhoto(media=data, caption=_caption(ev)))
+        caption = _caption(ev)
+        if n_chunks > 1 and not media:  # first photo of a new album
+            part = (sent // _TG_MEDIA_GROUP_LIMIT) + 1
+            caption = f"{caption}  ·  📎 part {part}/{n_chunks}"
+        media.append(InputMediaPhoto(media=data, caption=caption))
         if len(media) == _TG_MEDIA_GROUP_LIMIT:
             msgs = await notify.send_media_group(target, media)
             _maybe_capture(collect_ids, msgs)
