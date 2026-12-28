@@ -232,6 +232,12 @@ async def _weekly_accountability(now, today) -> None:
         weekly_service.retire_orphaned_weekly_instances()
     except Exception:
         log.exception("retire_orphaned_weekly_instances failed")
+    # Collapse stale duplicate General Cleaning occurrences (one card per role/day)
+    # so they stop piling up as repeated reminders.
+    try:
+        weekly_service.collapse_cleaning_duplicates()
+    except Exception:
+        log.exception("collapse_cleaning_duplicates failed")
     # Also generate this week's General Cleaning occurrences (clean + verify).
     try:
         weekly_service.ensure_cleaning_instances(today)

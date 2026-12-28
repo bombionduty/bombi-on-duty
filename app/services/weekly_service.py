@@ -470,6 +470,56 @@ def retire_orphaned_weekly_instances() -> int:
     return deleted
 
 
+def _is_cleaning_row(r: dict) -> bool:
+    role = str(r.get("Cleaning Role") or "")
+    if role in ("completed", "verified"):
+        return True
+    t = str(r.get("Title") or "").strip()
+    return t.endswith("— completed sheet") or t.endswith("— verified sheet")
+
+
+def collapse_cleaning_duplicates() -> int:
+    """Keep a single cleaning card per (role, calendar date). Earlier versions
+    generated General Cleaning occurrences under changing labels, times and week
+    stamps, so several rows can describe the SAME real cleaning — they pile up as
+    repeated Feed reminders. Collapse the UNPOSTED, still-pending ones to the best
+    row per (role, date); anything already posted to the group, or finished/missed,
+    is never touched. Returns how many rows were deleted."""
+    from app.repositories import cleaning_schedule_repo as cs
+    active = {str(e.get("Event ID")) for e in cs.active_events()}
+    groups: dict = {}
+    for r in repo.all_instances():
+        if not _is_cleaning_row(r):
+            continue
+        if str(r.get("Group Message ID")):
+            continue  # posted to the group — a live card, leave it
+        if str(r.get("Status")) != repo.ST_PENDING:
+            continue  # finished or missed — a record
+        role = str(r.get("Cleaning Role") or "")
+        if role not in ("completed", "verified"):
+            role = "verified" if str(r.get("Title") or "").endswith("— verified sheet") else "completed"
+        groups.setdefault((role, str(r.get("Date") or "")), []).append(r)
+
+    def _score(r):
+        ev_active = 1 if str(r.get("Cleaning Event ID") or "") in active else 0
+        assigned = 1 if str(r.get("Assignee Staff IDs") or r.get("Assignee Telegram IDs") or "") else 0
+        has_evt = 1 if str(r.get("Cleaning Event ID") or "") else 0
+        return (ev_active, assigned, has_evt, str(r.get("Updated At") or ""))
+
+    deleted = 0
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
+        rows.sort(key=_score, reverse=True)
+        for extra in rows[1:]:
+            try:
+                repo.delete_instance(str(extra.get("Instance ID")))
+                deleted += 1
+            except Exception:
+                pass
+    return deleted
+
+
 def ensure_instances(ref: date) -> None:
     """Make sure this week's occurrence row exists for every active weekly task,
     so the admin can override its doer any time during the week before it posts."""

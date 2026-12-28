@@ -337,7 +337,12 @@ async def admin_timeline(date: Optional[str] = None, caller: Caller = Depends(cu
     weekly tasks, shift reminders, recaps — with time, who's tagged, and whether
     it's already been delivered."""
     _admin(caller)
-    from app.services import timeline_service
+    from app.services import timeline_service, weekly_service
+    try:  # clear stale duplicate cleaning cards so the feed shows one per cleaning
+        weekly_service.retire_orphaned_weekly_instances()
+        weekly_service.collapse_cleaning_duplicates()
+    except Exception:
+        pass
     try:
         d = clock.parse_date(date) if date else clock.today()
     except Exception:
@@ -809,6 +814,11 @@ async def admin_cleaning(caller: Caller = Depends(current_caller)):
     # the scheduler regenerate the original (which looked like the edit reverted).
     try:
         weekly_repo.backfill_cleaning_weeks()
+    except Exception:
+        pass
+    try:  # drop stale duplicate cleaning occurrences before showing the sets
+        weekly_service.retire_orphaned_weekly_instances()
+        weekly_service.collapse_cleaning_duplicates()
     except Exception:
         pass
     today = clock.today()

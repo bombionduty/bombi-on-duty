@@ -198,6 +198,39 @@ async def test_move_pins_cleaning_week_on_legacy_row(monkeypatch):
     assert updates["C1"]["Cleaning Week"] == "2026-12-28"  # pinned from OLD date (Jan 2)
 
 
+def test_collapse_cleaning_duplicates_keeps_best_per_role_date(monkeypatch):
+    """Several unposted pending cleaning rows for the same role+date collapse to one
+    (the event-linked, assigned one wins). Posted/finished rows, and rows on other
+    dates, are kept."""
+    from app.repositories import cleaning_schedule_repo as cs
+    monkeypatch.setattr(cs, "active_events", lambda: [{"Event ID": "E-open"}])
+    best = {"Instance ID": "keep", "Cleaning Role": "completed", "Date": "2026-12-31",
+            "Cleaning Event ID": "E-open", "Assignee Staff IDs": "S1",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING, "Updated At": "2026-12-28"}
+    legacy1 = {"Instance ID": "d1", "Title": "Thursday cleaning — completed sheet",
+               "Date": "2026-12-31", "Cleaning Event ID": "",
+               "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    legacy2 = {"Instance ID": "d2", "Title": "Thursday cleaning — completed sheet",
+               "Date": "2026-12-31", "Cleaning Event ID": "",
+               "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    posted = {"Instance ID": "p1", "Cleaning Role": "completed", "Date": "2026-12-31",
+              "Group Message ID": "77", "Status": ws.repo.ST_PENDING}
+    other_day = {"Instance ID": "o1", "Cleaning Role": "completed", "Date": "2027-01-07",
+                 "Cleaning Event ID": "E-open",
+                 "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    verify = {"Instance ID": "v1", "Cleaning Role": "verified", "Date": "2026-12-31",
+              "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    monkeypatch.setattr(ws.repo, "all_instances",
+                        lambda: [best, legacy1, legacy2, posted, other_day, verify])
+    deleted = []
+    monkeypatch.setattr(ws.repo, "delete_instance", lambda iid: deleted.append(iid) or True)
+
+    n = ws.collapse_cleaning_duplicates()
+    assert set(deleted) == {"d1", "d2"}   # only the unposted legacy duplicates
+    assert n == 2
+    # kept: best (survivor), posted (live card), other_day (different date), verify (different role)
+
+
 @pytest.mark.asyncio
 async def test_move_keeps_verified_in_same_week(monkeypatch):
     """Moving the completed step drags the verified step AND stamps it with the
