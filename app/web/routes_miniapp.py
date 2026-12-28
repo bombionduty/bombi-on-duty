@@ -663,6 +663,12 @@ async def admin_weekly(caller: Caller = Depends(current_caller)):
             "general_cleaning": as_bool(d.get("General Cleaning")),
             "active": as_bool(d.get("Active")),
         })
+    # Clear out occurrences whose task was deleted, so they don't show (or post).
+    try:
+        from app.services import weekly_service
+        weekly_service.retire_orphaned_weekly_instances()
+    except Exception:
+        pass
     # This week's instances (Mon–Sun), so the admin can override a week's doer.
     from datetime import timedelta
     today = clock.today()

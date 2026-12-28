@@ -226,6 +226,12 @@ async def _weekly_accountability(now, today) -> None:
     # — not once/day — means a weekly task created mid-day still gets its card in
     # time to post, instead of waiting until the next day's generation.
     weekly_service.ensure_instances(today)
+    # Drop occurrences left behind by a deleted weekly task so they neither post
+    # to staff nor clutter the admin view.
+    try:
+        weekly_service.retire_orphaned_weekly_instances()
+    except Exception:
+        log.exception("retire_orphaned_weekly_instances failed")
     # Also generate this week's General Cleaning occurrences (clean + verify).
     try:
         weekly_service.ensure_cleaning_instances(today)

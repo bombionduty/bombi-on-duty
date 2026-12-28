@@ -380,25 +380,47 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
         except Exception:
             pass
     if new_date is not None:
-        # Moving the completed step drags the verified step to the next day.
+        # Moving the completed step drags its verified step to the next day. Keep
+        # the pair in the SAME cleaning week: on older rows the two can carry
+        # different (or missing) week stamps, which splits the set across weeks —
+        # so the move looks like it reverted and the scheduler spawns a blank
+        # duplicate. Match the verified by the completed's week, and stamp it.
         if str(inst.get("Cleaning Role")) == "completed":
             eid = str(inst.get("Cleaning Event ID"))
-            for r in repo.all_instances():
-                if (str(r.get("Cleaning Event ID")) == eid
+            wk_c = str(changes.get("Cleaning Week") or inst.get("Cleaning Week") or "")
+            if not wk_c:
+                try:
+                    d0 = clock.parse_date(str(inst.get("Date")))
+                    wk_c = (d0 - timedelta(days=d0.weekday())).isoformat()
+                except Exception:
+                    wk_c = ""
+
+            def _pending_verified(r):
+                return (str(r.get("Cleaning Event ID")) == eid
                         and str(r.get("Cleaning Role")) == "verified"
-                        and str(r.get("Status")) == repo.ST_PENDING):
-                    vnew = new_date + timedelta(days=1)
-                    vchanges = {"Date": vnew.isoformat(),
-                                "Weekday": vnew.strftime("%a").upper()}
-                    try:
-                        vdelta = (vnew - clock.parse_date(str(r.get("Date")))).days
-                        vcut = clock.from_iso(str(r.get("Cutoff At") or ""))
-                        if vcut and vdelta:
-                            vchanges["Cutoff At"] = clock.iso(vcut + timedelta(days=vdelta))
-                    except Exception:
-                        pass
-                    repo.update_instance(str(r["Instance ID"]), vchanges)
-                    break
+                        and str(r.get("Status")) == repo.ST_PENDING
+                        and not str(r.get("Group Message ID") or ""))
+
+            vrow = None
+            if wk_c:
+                vrow = next((r for r in repo.cleaning_instances_for_week(eid, "verified", wk_c)
+                             if _pending_verified(r)), None)
+            if vrow is None:  # legacy: no week match — take any pending verified
+                vrow = next((r for r in repo.all_instances() if _pending_verified(r)), None)
+            if vrow is not None:
+                vnew = new_date + timedelta(days=1)
+                vchanges = {"Date": vnew.isoformat(),
+                            "Weekday": vnew.strftime("%a").upper()}
+                if wk_c:
+                    vchanges["Cleaning Week"] = wk_c  # keep the pair together
+                try:
+                    vdelta = (vnew - clock.parse_date(str(vrow.get("Date")))).days
+                    vcut = clock.from_iso(str(vrow.get("Cutoff At") or ""))
+                    if vcut and vdelta:
+                        vchanges["Cutoff At"] = clock.iso(vcut + timedelta(days=vdelta))
+                except Exception:
+                    pass
+                repo.update_instance(str(vrow["Instance ID"]), vchanges)
     repo.update_instance(instance_id, changes)
     # Make this just-saved occurrence the single canonical row for its slot. A stray
     # UNPOSTED duplicate (same event + role + cleaning week, left behind by an older
@@ -422,6 +444,30 @@ async def set_cleaning_occurrence(instance_id: str, new_date: date | None = None
                     repo.delete_instance(rid)
     if str(inst.get("Group Message ID")) and str(inst.get("Status")) == repo.ST_PENDING:
         await _refresh_card(instance_id)
+
+
+def retire_orphaned_weekly_instances() -> int:
+    """Delete pending, un-posted weekly occurrences whose task has been deleted
+    (its definition is no longer active). Deleting a weekly task only stops future
+    generation, so without this the occurrences it already created linger in the
+    admin view AND still post to staff. Already-posted or finished rows, and
+    General Cleaning occurrences (no Weekly ID), are left alone. Returns count."""
+    active = {str(d.get("Weekly ID")) for d in repo.active_defs()}
+    deleted = 0
+    for r in repo.all_instances():
+        wid = str(r.get("Weekly ID") or "")
+        if not wid or wid in active:
+            continue  # a General Cleaning occurrence, or a live task's occurrence
+        if str(r.get("Group Message ID")):
+            continue  # already posted to the group — leave it as a record
+        if str(r.get("Status")) != repo.ST_PENDING:
+            continue  # already finished/missed — a record
+        try:
+            repo.delete_instance(str(r.get("Instance ID")))
+            deleted += 1
+        except Exception:
+            pass
+    return deleted
 
 
 def ensure_instances(ref: date) -> None:

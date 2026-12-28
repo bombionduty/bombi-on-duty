@@ -95,6 +95,29 @@ def test_is_cleaning_occurrence_hides_cleaning_rows_from_weekly():
     assert not wr.is_cleaning_occurrence({"Title": "Count the till"})
 
 
+def test_retire_orphaned_weekly_instances(monkeypatch):
+    """Occurrences of a deleted task are removed (if pending + un-posted); live
+    tasks, posted rows, finished rows and cleaning occurrences are kept."""
+    live = {"Instance ID": "L1", "Weekly ID": "W-live",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    orphan = {"Instance ID": "O1", "Weekly ID": "W-gone",
+              "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    orphan_posted = {"Instance ID": "O2", "Weekly ID": "W-gone",
+                     "Group Message ID": "42", "Status": ws.repo.ST_PENDING}
+    cleaning = {"Instance ID": "C1", "Weekly ID": "",
+                "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+                "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    monkeypatch.setattr(ws.repo, "active_defs", lambda: [{"Weekly ID": "W-live"}])
+    monkeypatch.setattr(ws.repo, "all_instances",
+                        lambda: [live, orphan, orphan_posted, cleaning])
+    deleted = []
+    monkeypatch.setattr(ws.repo, "delete_instance", lambda iid: deleted.append(iid) or True)
+
+    n = ws.retire_orphaned_weekly_instances()
+    assert deleted == ["O1"]   # only the pending, un-posted orphan
+    assert n == 1
+
+
 def test_cleaning_card_tags_all_cleaners(monkeypatch):
     inst = {"Cleaning Role": "completed", "Status": ws.repo.ST_PENDING,
             "Title": "Thursday cleaning — completed sheet", "Time": "14:00",
@@ -173,6 +196,33 @@ async def test_move_pins_cleaning_week_on_legacy_row(monkeypatch):
     await ws.set_cleaning_occurrence("C1", new_date=date(2027, 1, 7))  # move Jan2 -> Jan7
     assert updates["C1"]["Date"] == "2027-01-07"
     assert updates["C1"]["Cleaning Week"] == "2026-12-28"  # pinned from OLD date (Jan 2)
+
+
+@pytest.mark.asyncio
+async def test_move_keeps_verified_in_same_week(monkeypatch):
+    """Moving the completed step drags the verified step AND stamps it with the
+    completed's cleaning week, so a legacy row with a mismatched/blank week can't
+    split the set across weeks (which made the move look like it reverted)."""
+    comp = {"Instance ID": "C1", "Cleaning Event ID": "E1", "Cleaning Role": "completed",
+            "Date": "2027-01-02", "Cleaning Week": "2026-12-28",
+            "Cutoff At": "2027-01-03T01:30:00+08:00",
+            "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    ver = {"Instance ID": "V1", "Cleaning Event ID": "E1", "Cleaning Role": "verified",
+           "Date": "2027-01-03", "Cleaning Week": "",   # legacy: blank/mismatched
+           "Cutoff At": "2027-01-03T16:00:00+08:00",
+           "Group Message ID": "", "Status": ws.repo.ST_PENDING}
+    insts = {"C1": comp, "V1": ver}
+    monkeypatch.setattr(ws.repo, "get_instance", lambda iid: insts.get(iid))
+    monkeypatch.setattr(ws.repo, "all_instances", lambda: [comp, ver])
+    updates = {}
+    monkeypatch.setattr(ws.repo, "update_instance",
+                        lambda iid, ch: updates.setdefault(iid, {}).update(ch))
+    monkeypatch.setattr(ws.repo, "delete_instance", lambda iid: True)
+
+    await ws.set_cleaning_occurrence("C1", new_date=date(2027, 1, 7))  # Sat -> Thu next
+    assert updates["C1"]["Date"] == "2027-01-07"
+    assert updates["V1"]["Date"] == "2027-01-08"             # verify follows +1
+    assert updates["V1"]["Cleaning Week"] == "2026-12-28"    # re-synced to the pair
 
 
 @pytest.mark.asyncio
