@@ -98,6 +98,8 @@ SETTING_EMERGENCY_TAKEOVER = "emergency_takeover_enabled"
 SETTING_AUTO_SEND_ON_SUBMIT = "auto_send_evidence_on_submit"
 # "Good morning" recap of the PREVIOUS day's log, posted to the staff group.
 SETTING_GOOD_MORNING_TIME = "good_morning_summary_time"
+# Weekly DM to the admin: which days' submissions are signed off vs still pending.
+SETTING_WEEKLY_SIGNOFF_SUMMARY = "weekly_signoff_summary"       # e.g. "SUN 23:00"
 
 SETTING_DEFAULTS = {
     SETTING_OIC_RECOVERY_DAYS: "7",
@@ -109,6 +111,7 @@ SETTING_DEFAULTS = {
     SETTING_EMERGENCY_TAKEOVER: "false",
     SETTING_AUTO_SEND_ON_SUBMIT: "true",
     SETTING_GOOD_MORNING_TIME: "11:00",
+    SETTING_WEEKLY_SIGNOFF_SUMMARY: "SUN 23:00",
 }
 
 # Days-of-week helpers

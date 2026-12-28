@@ -146,6 +146,11 @@ async def _tick_inner() -> None:
         now, settings_store.get(constants.SETTING_WEEKLY_REPORT_DAY),
         "weekly_report", report_service.send_weekly_report))
 
+    # 6b) Weekly sign-off summary to the admin (e.g. "SUN 23:00").
+    await _safe("weekly_signoff", _maybe_weekly(
+        now, settings_store.get(constants.SETTING_WEEKLY_SIGNOFF_SUMMARY),
+        "weekly_signoff", summary_service.send_weekly_signoff_summary))
+
     # 7) Owner Mode tick — runs LAST and in its OWN try/except so any Owner Mode
     #    error can never affect the staff steps above (which already completed).
     try:

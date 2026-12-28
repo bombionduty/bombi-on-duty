@@ -133,6 +133,8 @@ async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if _is_admin(update):
         await update.message.reply_text(
             "Admin commands:\n"
+            "/review — submissions awaiting your sign-off,\n"
+            "/reviewweek — this week's pending sign-offs,\n"
             "/schedule, /opener <name> <today|tomorrow|YYYY-MM-DD>,\n"
             "/closer <name> <when>, /closed <when>, /open <when>, /copyweek,\n"
             "/staff, /addstaff <name> <tgid>, /removestaff <name>,\n"
@@ -242,6 +244,29 @@ async def cmd_schedule(update, ctx):
         lines.append(f"{r['Date']} ({r.get('Day')}): {r.get('Status') or '—'} | "
                      f"O: {r.get('Opener Name') or '—'} | C: {r.get('Closer Name') or '—'}")
     await update.message.reply_html("\n".join(lines))
+
+
+async def cmd_review(update, ctx):
+    """Pull up every submission still awaiting the admin's final sign-off, each with
+    its evidence + approve/re-upload/not-done buttons. DM-only (evidence is private)."""
+    if not _is_admin(update):
+        return await _deny(update)
+    if update.effective_chat.type != "private":
+        return await update.effective_message.reply_text(
+            "🧾 Please DM me /review — I'll send the pending submissions here privately.")
+    await update.effective_message.reply_text("Checking for pending sign-offs…")
+    await summary_service.push_pending_signoffs(to_chat_id=_uid(update))
+
+
+async def cmd_reviewweek(update, ctx):
+    """Pull up THIS WEEK's submissions still awaiting the admin's sign-off."""
+    if not _is_admin(update):
+        return await _deny(update)
+    if update.effective_chat.type != "private":
+        return await update.effective_message.reply_text(
+            "🧾 Please DM me /reviewweek — I'll send this week's pending submissions here.")
+    await update.effective_message.reply_text("Checking this week's sign-offs…")
+    await summary_service.push_week_signoffs(to_chat_id=_uid(update))
 
 
 async def cmd_diskspace(update, ctx):
@@ -809,6 +834,8 @@ def register(application) -> None:
     h(CommandHandler(["note", "issue"], cmd_note))
     h(CommandHandler(["mytask", "checklist_open"], cmd_mytask))
     h(CommandHandler("schedule", cmd_schedule))
+    h(CommandHandler(["review", "signoff", "pending"], cmd_review))
+    h(CommandHandler(["reviewweek", "weeksignoff"], cmd_reviewweek))
     h(CommandHandler(["reassign", "editschedule"], cmd_reassign))
     h(CommandHandler(["diskspace", "storage", "disk"], cmd_diskspace))
     h(CommandHandler("opener", cmd_opener))

@@ -7,7 +7,7 @@ buttons and stores the message id so a later OIC recovery can edit/append it.
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 
 from app import clock, constants
 from app.config import get_settings
@@ -326,9 +326,23 @@ async def send_admin_decision(task: dict) -> None:
     review = reviews.add(str(task["Task ID"]), "Admin re-review")
     await notify.send_message(admin_id, "🔍 <b>Review this submission</b>\n\n"
                               + _review_brief(task) + flag)
-    await evidence_delivery.send_evidence(date_iso, ct, to_chat_id=admin_id)
-    await notify.send_message(admin_id, "👇 Your decision:",
-                              reply_markup=keyboards.admin_review_buttons(review["Review ID"]))
+    ev_ids: list = []
+    await evidence_delivery.send_evidence(date_iso, ct, to_chat_id=admin_id,
+                                          collect_ids=ev_ids)
+    sent = await notify.send_message(admin_id, "👇 Your decision:",
+                                     reply_markup=keyboards.admin_review_buttons(review["Review ID"]))
+    # Remember THIS card + album so the sign-off can stamp ✅ on the photos and
+    # clear this exact card's buttons (not an older, stale one).
+    changes = {}
+    if sent:
+        changes["Admin Review Msg ID"] = str(sent.message_id)
+    if ev_ids:
+        changes["Admin Evidence Msg ID"] = str(ev_ids[0])
+    if changes:
+        try:
+            task_repo.update(str(task["Task ID"]), changes)
+        except Exception:
+            pass
 
 
 async def send_recovery_update(d: date, task: dict) -> None:
@@ -342,3 +356,144 @@ async def send_recovery_update(d: date, task: dict) -> None:
         f"Recovered at: {clock.fmt_dt(clock.from_iso(task.get('Recovered At')))}"
     )
     await notify.send_message(settings.admin_telegram_user_id, text)
+
+
+# ---------------------------------------------------------- Pending sign-offs
+
+def _week_monday(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def _signoff_order(t: dict):
+    ct = t.get("Checklist Type")
+    idx = constants.CHECKLIST_TYPES.index(ct) if ct in constants.CHECKLIST_TYPES else 99
+    return (str(t.get("Date")), idx)
+
+
+def _awaiting_signoff_all() -> list[dict]:
+    """Every submitted checklist the admin hasn't signed off yet (any date).
+
+    A task is awaiting sign-off when it was actually submitted (so there IS
+    evidence to look at) but 'Admin Verified At' is still empty and the task is
+    not in a terminal/closed state."""
+    out = []
+    for t in task_repo.all_unresolved():
+        if t.get("Admin Verified At"):
+            continue
+        if str(t.get("Original Submission Status") or "") in (
+                constants.SUB_ON_TIME, constants.SUB_LATE):
+            out.append(t)
+    return out
+
+
+def _date_of(t: dict):
+    try:
+        return clock.parse_date(str(t.get("Date")))
+    except Exception:
+        return None
+
+
+def pending_admin_signoffs(within_days: int = 14) -> list[dict]:
+    """Awaiting sign-offs from roughly the last `within_days` (so we never resurface
+    ancient rows whose evidence may already be purged). Oldest-first."""
+    cutoff = clock.today() - timedelta(days=within_days)
+    out = [t for t in _awaiting_signoff_all()
+           if (d := _date_of(t)) is not None and d >= cutoff]
+    out.sort(key=_signoff_order)
+    return out
+
+
+def pending_signoffs_for_week(monday: date | None = None) -> list[dict]:
+    """Awaiting sign-offs for one Mon–Sun week (default: the current week)."""
+    monday = monday or _week_monday(clock.today())
+    sunday = monday + timedelta(days=6)
+    out = [t for t in _awaiting_signoff_all()
+           if (d := _date_of(t)) is not None and monday <= d <= sunday]
+    out.sort(key=_signoff_order)
+    return out
+
+
+def weekly_signoff_status(monday: date | None = None) -> list[dict]:
+    """Per-day sign-off state for one Mon–Sun week: for each day, the submitted
+    checklists and how many are signed off vs still pending."""
+    monday = monday or _week_monday(clock.today())
+    days = []
+    for i in range(7):
+        d = monday + timedelta(days=i)
+        subs = [t for t in task_repo.for_date(d)
+                if str(t.get("Original Submission Status") or "") in (
+                    constants.SUB_ON_TIME, constants.SUB_LATE)]
+        signed = [t for t in subs if t.get("Admin Verified At")]
+        pending = [t for t in subs if not t.get("Admin Verified At")]
+        days.append({"date": d, "submitted": subs, "signed": signed, "pending": pending})
+    return days
+
+
+def build_weekly_signoff_text(days: list[dict]) -> str:
+    """Render the Sunday weekly summary of what's signed off vs still pending."""
+    monday, sunday = days[0]["date"], days[-1]["date"]
+    lines = [f"📋 <b>Weekly sign-off summary</b>",
+             f"{clock.fmt_date(monday)} – {clock.fmt_date(sunday)}", ""]
+    total_pending = 0
+    for row in days:
+        n_sub, n_signed = len(row["submitted"]), len(row["signed"])
+        n_pending = len(row["pending"])
+        total_pending += n_pending
+        label = row["date"].strftime("%a %b %d")
+        if n_sub == 0:
+            lines.append(f"• {label} — no submissions")
+        elif n_pending == 0:
+            lines.append(f"✅ {label} — all signed off ({n_signed}/{n_sub})")
+        else:
+            lines.append(f"⚠️ {label} — {n_pending} pending ({n_signed}/{n_sub} signed)")
+    lines.append("")
+    if total_pending:
+        lines.append(f"👉 <b>{total_pending}</b> still awaiting your sign-off. "
+                     f"Send /reviewweek to approve them.")
+    else:
+        lines.append("🎉 Everything this week is signed off.")
+    return "\n".join(lines)
+
+
+async def send_weekly_signoff_summary() -> None:
+    """DM the admin the per-day weekly sign-off summary (scheduled Sunday night)."""
+    days = weekly_signoff_status()
+    await notify.send_message(
+        get_settings().admin_telegram_user_id, build_weekly_signoff_text(days))
+
+
+async def _push_signoff_cards(pending: list[dict], to_chat_id, max_cards: int,
+                              again_cmd: str) -> int:
+    """Shared body: send a header + one evidence/decision card per pending task."""
+    admin_id = to_chat_id or get_settings().admin_telegram_user_id
+    if not pending:
+        await notify.send_message(
+            admin_id, "✅ <b>All caught up</b> — nothing is waiting for your sign-off.")
+        return 0
+    n = len(pending)
+    await notify.send_message(
+        admin_id,
+        f"🧾 <b>{n} submission{'s' if n != 1 else ''} awaiting your sign-off</b>"
+        + (f" — showing the first {max_cards}:" if n > max_cards else ":"))
+    for t in pending[:max_cards]:
+        try:
+            await send_admin_decision(t)
+        except Exception:
+            log.exception("push signoff card failed for %s", t.get("Task ID"))
+    if n > max_cards:
+        await notify.send_message(
+            admin_id,
+            f"…and {n - max_cards} more. Sign off the ones above, then send {again_cmd} again.")
+    return n
+
+
+async def push_pending_signoffs(to_chat_id=None, max_cards: int = 8) -> int:
+    """/review — every recent submission still awaiting the admin's sign-off."""
+    return await _push_signoff_cards(
+        pending_admin_signoffs(), to_chat_id, max_cards, "/review")
+
+
+async def push_week_signoffs(to_chat_id=None, max_cards: int = 8) -> int:
+    """/reviewweek — this week's submissions still awaiting the admin's sign-off."""
+    return await _push_signoff_cards(
+        pending_signoffs_for_week(), to_chat_id, max_cards, "/reviewweek")

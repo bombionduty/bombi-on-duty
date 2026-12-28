@@ -182,6 +182,134 @@ async def test_clear_admin_card_noop_without_stored_id(monkeypatch):
     assert called == []
 
 
+def test_pending_admin_signoffs_filters_and_sorts(monkeypatch):
+    from app import clock, constants
+    from app.services import summary_service as ss
+
+    today = clock.today().isoformat()
+    old = "2000-01-01"
+    tasks = [
+        # Awaiting sign-off: submitted, no Admin Verified At.
+        {"Task ID": "A", "Date": today, "Checklist Type": "Closing Check",
+         "Original Submission Status": constants.SUB_ON_TIME, "Admin Verified At": ""},
+        {"Task ID": "B", "Date": today, "Checklist Type": "Opening Check",
+         "Original Submission Status": constants.SUB_LATE, "Admin Verified At": ""},
+        # Already signed off → excluded.
+        {"Task ID": "C", "Date": today, "Checklist Type": "Opener Handover",
+         "Original Submission Status": constants.SUB_ON_TIME,
+         "Admin Verified At": "2026-01-01T10:00:00"},
+        # Not submitted yet → excluded.
+        {"Task ID": "D", "Date": today, "Checklist Type": "Opening Check",
+         "Original Submission Status": constants.SUB_PENDING, "Admin Verified At": ""},
+        # Too old (evidence purged) → excluded.
+        {"Task ID": "E", "Date": old, "Checklist Type": "Closing Check",
+         "Original Submission Status": constants.SUB_ON_TIME, "Admin Verified At": ""},
+    ]
+    monkeypatch.setattr("app.repositories.task_repo.all_unresolved", lambda: tasks)
+    out = ss.pending_admin_signoffs()
+    ids = [t["Task ID"] for t in out]
+    # Only A and B qualify; Opening (B) sorts before Closing (A) on the same date.
+    assert ids == ["B", "A"]
+
+
+@pytest.mark.asyncio
+async def test_push_pending_signoffs_all_caught_up(monkeypatch):
+    from app.services import summary_service as ss
+    sent = []
+
+    async def fake_send(chat, text, reply_markup=None, **kw):
+        sent.append(text)
+
+    monkeypatch.setattr(ss.notify, "send_message", fake_send)
+    monkeypatch.setattr(ss, "pending_admin_signoffs", lambda **kw: [])
+    n = await ss.push_pending_signoffs(to_chat_id=999)
+    assert n == 0
+    assert any("caught up" in t.lower() for t in sent)
+
+
+@pytest.mark.asyncio
+async def test_push_pending_signoffs_pushes_each_card(monkeypatch):
+    from app.services import summary_service as ss
+    headers = []
+    pushed = []
+
+    async def fake_send(chat, text, reply_markup=None, **kw):
+        headers.append(text)
+
+    async def fake_decision(task):
+        pushed.append(task["Task ID"])
+
+    monkeypatch.setattr(ss.notify, "send_message", fake_send)
+    monkeypatch.setattr(ss, "send_admin_decision", fake_decision)
+    monkeypatch.setattr(ss, "pending_admin_signoffs",
+                        lambda **kw: [{"Task ID": "A"}, {"Task ID": "B"}])
+    n = await ss.push_pending_signoffs(to_chat_id=999)
+    assert n == 2
+    assert pushed == ["A", "B"]
+    assert any("2 submissions awaiting" in t for t in headers)
+
+
+def test_weekly_signoff_status_and_text(monkeypatch):
+    from datetime import date
+    from app import constants
+    from app.services import summary_service as ss
+
+    monday = date(2026, 12, 21)  # a Monday
+    by_date = {
+        "2026-12-21": [  # all signed
+            {"Task ID": "a", "Original Submission Status": constants.SUB_ON_TIME,
+             "Admin Verified At": "x", "Checklist Type": "Opening Check"}],
+        "2026-12-23": [  # one signed, one pending
+            {"Task ID": "b", "Original Submission Status": constants.SUB_ON_TIME,
+             "Admin Verified At": "x", "Checklist Type": "Opening Check"},
+            {"Task ID": "c", "Original Submission Status": constants.SUB_LATE,
+             "Admin Verified At": "", "Checklist Type": "Closing Check"}],
+    }
+    monkeypatch.setattr("app.repositories.task_repo.for_date",
+                        lambda d: by_date.get(d.isoformat(), []))
+
+    days = ss.weekly_signoff_status(monday)
+    assert len(days) == 7
+    assert len(days[0]["signed"]) == 1 and len(days[0]["pending"]) == 0   # Mon
+    assert len(days[2]["pending"]) == 1                                   # Wed
+
+    text = ss.build_weekly_signoff_text(days)
+    assert "Weekly sign-off summary" in text
+    assert "✅ Mon Dec 21" in text
+    assert "⚠️ Wed Dec 23" in text
+    assert "1</b> still awaiting" in text          # exactly one pending all week
+    assert "/reviewweek" in text
+
+
+def test_build_weekly_text_all_signed_shows_celebration(monkeypatch):
+    from datetime import date, timedelta
+    from app.services import summary_service as ss
+    monday = date(2026, 12, 21)
+    days = [{"date": monday + timedelta(days=i), "submitted": [], "signed": [], "pending": []}
+            for i in range(7)]
+    text = ss.build_weekly_signoff_text(days)
+    assert "Everything this week is signed off" in text
+    assert "/reviewweek" not in text
+
+
+@pytest.mark.asyncio
+async def test_push_week_signoffs_uses_week_scope(monkeypatch):
+    from app.services import summary_service as ss
+    captured = {}
+
+    async def fake_cards(pending, to_chat_id, max_cards, again_cmd):
+        captured["again_cmd"] = again_cmd
+        captured["pending"] = pending
+        return len(pending)
+
+    monkeypatch.setattr(ss, "_push_signoff_cards", fake_cards)
+    monkeypatch.setattr(ss, "pending_signoffs_for_week", lambda: [{"Task ID": "W"}])
+    n = await ss.push_week_signoffs(to_chat_id=999)
+    assert n == 1
+    assert captured["again_cmd"] == "/reviewweek"
+    assert captured["pending"] == [{"Task ID": "W"}]
+
+
 @pytest.mark.asyncio
 async def test_single_tier_when_oic_is_admin(monkeypatch):
     sent = []
